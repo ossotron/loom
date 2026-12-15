@@ -7,10 +7,14 @@
  * changes (selection, scroll, position, titlebar state); a panel whose state is
  * the same as when it was last drawn is left alone.
  */
+#include <ctype.h>
+#include <dirent.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 
 #include <wayland-server-core.h>
 #include <wlr/interfaces/wlr_buffer.h>
@@ -46,12 +50,14 @@ typedef struct {
 	Menu *sub;
 	int terminal, separator, urgent;
 	int kill;         /* pick a window with the pointer and close it */
+	int apps;         /* submenu was generated from XDG .desktop files */
 } Item;
 
 struct Menu {
 	Item *items;
 	char *title;
 	int n, width, urgent;
+	int max_rows;     /* non-zero: cap this panel's height to N rows */
 };
 
 /* an open panel; `focus` below is the one the selection currently lives in */
@@ -109,6 +115,277 @@ clamp(int v, int lo, int hi)
 }
 
 /* ------------------------------------------------------------------ */
+/* installed applications (XDG desktop entries)                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+	char *id;       /* desktop file name, for de-duplication */
+	char *name;
+	char *exec;
+	int terminal;
+} App;
+
+static char *
+trim(char *s)
+{
+	char *end;
+
+	while (*s && isspace((unsigned char)*s))
+		s++;
+	end = s + strlen(s);
+	while (end > s && isspace((unsigned char)end[-1]))
+		end--;
+	*end = '\0';
+	return s;
+}
+
+static int
+is_true(const char *s)
+{
+	return s && (!strcasecmp(s, "true") || !strcmp(s, "1"));
+}
+
+static int
+ends_with(const char *s, const char *suffix)
+{
+	size_t a = strlen(s), b = strlen(suffix);
+
+	return a >= b && !strcmp(s + a - b, suffix);
+}
+
+/* Strip desktop-entry field codes: %f, %F, %u, %U, %i, %c, %k and friends.
+ * %% becomes a literal %, everything else is kept as-is (including quotes). */
+static char *
+clean_exec(const char *src)
+{
+	size_t i = 0, j = 0;
+	char *dst = malloc(strlen(src) + 1);
+
+	if (!dst)
+		die("menu: out of memory");
+	while (src[i]) {
+		if (src[i] == '%' && src[i + 1]) {
+			char c = src[i + 1];
+
+			if (c == '%') {
+				dst[j++] = '%';
+				i += 2;
+				continue;
+			}
+			if (strchr("fFuUickdDnNvm", c)) {
+				i += 2;
+				continue;
+			}
+		}
+		dst[j++] = src[i++];
+	}
+	while (j > 0 && isspace((unsigned char)dst[j - 1]))
+		j--;
+	dst[j] = '\0';
+	return dst;
+}
+
+static int
+tryexec_ok(const char *cmd)
+{
+	char path[4096], *copy, *save, *dir;
+
+	if (!cmd || !*cmd)
+		return 1;
+	if (strchr(cmd, '/'))
+		return access(cmd, X_OK) == 0;
+	copy = xstrdup(cmd);
+	dir = strtok_r(copy, ":", &save);
+	while (dir) {
+		snprintf(path, sizeof(path), "%s/%s", dir, cmd);
+		if (access(path, X_OK) == 0) {
+			free(copy);
+			return 1;
+		}
+		dir = strtok_r(NULL, ":", &save);
+	}
+	free(copy);
+	return 0;
+}
+
+static void
+apps_add(App **vec, size_t *n, size_t *cap, char *id, char *name,
+		char *exec, int terminal)
+{
+	size_t i;
+
+	for (i = 0; i < *n; i++) {
+		if (!strcmp((*vec)[i].id, id)) {
+			free(id);
+			free(name);
+			free(exec);
+			return;
+		}
+	}
+	if (*n == *cap) {
+		size_t next = *cap ? *cap * 2 : 16;
+		App *grown = realloc(*vec, next * sizeof(*grown));
+
+		if (!grown)
+			die("menu: out of memory");
+		*vec = grown;
+		*cap = next;
+	}
+	(*vec)[*n].id = id;
+	(*vec)[*n].name = name;
+	(*vec)[*n].exec = exec;
+	(*vec)[*n].terminal = terminal;
+	(*n)++;
+}
+
+static void
+read_desktop_file(const char *path, App **vec, size_t *n, size_t *cap)
+{
+	FILE *fp = fopen(path, "r");
+	char *line = NULL, *name = NULL, *exec = NULL, *tryexec = NULL;
+	size_t linecap = 0;
+	int in_main = 0, skip = 0, terminal = 0;
+
+	if (!fp)
+		return;
+	while (getline(&line, &linecap, fp) >= 0) {
+		char *eq, *key, *val;
+
+		line[strcspn(line, "\r\n")] = '\0';
+		if (line[0] == '[') {
+			if (in_main)
+				break;
+			in_main = !strcmp(line, "[Desktop Entry]");
+			continue;
+		}
+		if (!in_main || !*line || line[0] == '#')
+			continue;
+		eq = strchr(line, '=');
+		if (!eq)
+			continue;
+		*eq = '\0';
+		key = trim(line);
+		val = trim(eq + 1);
+		if (!strcmp(key, "Type") && strcmp(val, "Application"))
+			skip = 1;
+		else if (!strcmp(key, "Hidden") && is_true(val))
+			skip = 1;
+		else if (!strcmp(key, "NoDisplay") && is_true(val))
+			skip = 1;
+		else if (!strcmp(key, "Terminal") && is_true(val))
+			terminal = 1;
+		else if (!strcmp(key, "Name") && !name)
+			name = xstrdup(val);
+		else if (!strcmp(key, "Exec") && !exec)
+			exec = clean_exec(val);
+		else if (!strcmp(key, "TryExec") && !tryexec)
+			tryexec = xstrdup(val);
+	}
+	free(line);
+	fclose(fp);
+
+	if (!skip && name && *name && exec && *exec && tryexec_ok(tryexec)) {
+		const char *slash = strrchr(path, '/');
+
+		apps_add(vec, n, cap, xstrdup(slash ? slash + 1 : path),
+				name, exec, terminal);
+	} else {
+		free(name);
+		free(exec);
+	}
+	free(tryexec);
+}
+
+static void
+scan_apps_dir(const char *dir, App **vec, size_t *n, size_t *cap)
+{
+	char path[4096];
+	DIR *dp = opendir(dir);
+	struct dirent *de;
+
+	if (!dp)
+		return;
+	while ((de = readdir(dp))) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (!ends_with(de->d_name, ".desktop"))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+		read_desktop_file(path, vec, n, cap);
+	}
+	closedir(dp);
+}
+
+static void
+scan_apps(App **vec, size_t *n, size_t *cap)
+{
+	const char *xdg = getenv("XDG_DATA_HOME");
+	const char *dirs = getenv("XDG_DATA_DIRS");
+	char path[4096], *copy, *save, *tok;
+
+	if (xdg && *xdg) {
+		snprintf(path, sizeof(path), "%s/applications", xdg);
+		scan_apps_dir(path, vec, n, cap);
+	} else {
+		const char *home = getenv("HOME");
+
+		if (home && *home) {
+			snprintf(path, sizeof(path), "%s/.local/share/applications", home);
+			scan_apps_dir(path, vec, n, cap);
+		}
+	}
+	if (!dirs || !*dirs)
+		dirs = "/usr/local/share:/usr/share";
+	copy = xstrdup(dirs);
+	tok = strtok_r(copy, ":", &save);
+	while (tok) {
+		snprintf(path, sizeof(path), "%s/applications", tok);
+		scan_apps_dir(path, vec, n, cap);
+		tok = strtok_r(NULL, ":", &save);
+	}
+	free(copy);
+}
+
+static int
+app_cmp(const void *a, const void *b)
+{
+	const App *x = a, *y = b;
+
+	return strcasecmp(x->name, y->name);
+}
+
+static Menu *
+build_apps_menu(const char *title, int max_rows)
+{
+	App *apps = NULL;
+	size_t n = 0, cap = 0, i;
+	Menu *m = ecalloc(1, sizeof(*m));
+
+	scan_apps(&apps, &n, &cap);
+	qsort(apps, n, sizeof(*apps), app_cmp);
+
+	m->title = xstrdup(title);
+	m->max_rows = max_rows;
+	m->items = ecalloc(n ? n : 1, sizeof(*m->items));
+	for (i = 0; i < n; i++) {
+		Item *it = &m->items[m->n++];
+
+		it->name = apps[i].name;
+		it->cmd = apps[i].exec;
+		it->terminal = apps[i].terminal;
+		it->apps = 1;
+		free(apps[i].id);
+	}
+	free(apps);
+	if (!m->n) {
+		m->items[0].name = xstrdup("(no applications)");
+		m->items[0].cmd = xstrdup("true");
+		m->n = 1;
+	}
+	return m;
+}
+
+/* ------------------------------------------------------------------ */
 /* the menu tree                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -125,6 +402,7 @@ build_menu(const MenuCfg *cfg, const char *title, int urgent)
 	for (i = 0; i < cfg->nitems; i++) {
 		const MenuItemCfg *ic = &cfg->items[i];
 		Item *it = &m->items[m->n++];
+		int rows;
 
 		it->separator = ic->separator;
 		if (ic->separator)
@@ -134,6 +412,12 @@ build_menu(const MenuCfg *cfg, const char *title, int urgent)
 		it->terminal = ic->terminal;
 		it->urgent = ic->urgent;
 		it->kill = ic->kill;
+		it->apps = ic->apps;
+		if (it->apps) {
+			rows = ic->apps_max > 0 ? ic->apps_max : S.apps_max;
+			it->sub = build_apps_menu(it->name, rows);
+			continue;
+		}
 		if (ic->sub)
 			it->sub = build_menu(ic->sub, ic->name, ic->urgent);
 	}
@@ -228,12 +512,33 @@ measure_menu(Menu *m)
 static void
 panel_size(Panel *p)
 {
-	int h = items_top() + items_bot(), i;
+	int h = items_top() + items_bot(), i, cap;
 
 	for (i = 0; i < p->menu->n; i++)
 		h += item_h(&p->menu->items[i]);
+	if (p->menu->max_rows > 0) {
+		cap = items_top() + items_bot() + p->menu->max_rows * S.row_height;
+		if (h > cap)
+			h = cap;
+	}
 	p->w = p->menu->width;
 	p->h = h > mon.height ? mon.height : h;
+}
+
+/* Last scroll position at which the final row still fits. */
+static int
+max_scroll(const Panel *p)
+{
+	int i, k, h;
+
+	for (i = p->menu->n - 1; i >= 0; i--) {
+		h = items_top() + items_bot();
+		for (k = i; k < p->menu->n; k++)
+			h += item_h(&p->menu->items[k]);
+		if (h <= p->h)
+			return i;
+	}
+	return 0;
 }
 
 static void
@@ -274,6 +579,7 @@ scroll_to_sel(Panel *p)
 	while (p->scroll < p->sel &&
 			item_y(p, p->sel) + item_h(&p->menu->items[p->sel]) + items_bot() > p->h)
 		p->scroll++;
+	p->scroll = clamp(p->scroll, 0, max_scroll(p));
 }
 
 static int
@@ -843,7 +1149,7 @@ menu_set_hold(uint32_t button)
 void
 menu_axis(double delta)
 {
-	int item, level, last, dir = 0;
+	int item, level, last, dir = 0, mscroll;
 	Panel *pn;
 
 	if (!is_open)
@@ -865,13 +1171,16 @@ menu_axis(double delta)
 		return;
 	pn = &panels[level];
 	last = pn->menu->n - 1;
-	if (dir > 0 && last >= 0 && item_y(pn, last) + item_h(&pn->menu->items[last])
+	mscroll = max_scroll(pn);
+	if (dir > 0 && pn->scroll < mscroll && last >= 0
+			&& item_y(pn, last) + item_h(&pn->menu->items[last])
 			+ items_bot() > pn->h)
 		pn->scroll++;
 	else if (dir < 0 && pn->scroll > 0)
 		pn->scroll--;
 	else
 		return;
+	pn->scroll = clamp(pn->scroll, 0, mscroll);
 	depth = level + 1;
 	focus = level;
 	pn->sel = -1;

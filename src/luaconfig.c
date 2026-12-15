@@ -1211,6 +1211,7 @@ menu_defaults(MenuSettings *m)
 	m->width = 220;
 	m->row_height = 30;
 	m->hover_delay = 200;
+	m->apps_max = 6;
 	set_color(m->background, 0x1e1e2eff);
 	set_color(m->text, 0xcdd6f4ff);
 	set_color(m->selected_background, 0x89b4faff);
@@ -1251,7 +1252,9 @@ load_menu_items(Config *c, lua_State *L, int idx, int level)
 			it->urgent = field_int(L, t, "urgent", 0);
 
 			it->kill = field_int(L, t, "kill", 0);
-			if (!it->kill) {
+			it->apps = field_int(L, t, "apps", 0);
+			it->apps_max = field_int(L, t, "apps_max", 0);
+			if (!it->kill && !it->apps) {
 				lua_getfield(L, t, "items");
 				if (lua_istable(L, -1)) {
 					if (level + 1 >= MENU_MAX_DEPTH) {
@@ -1264,9 +1267,9 @@ load_menu_items(Config *c, lua_State *L, int idx, int level)
 				}
 				lua_pop(L, 1);
 			}
-			if (!it->sub && !it->cmd && !it->kill) {
-				wlr_log(WLR_ERROR, "config: menu: \"%s\" has neither cmd, items nor kill",
-						it->name);
+			if (!it->sub && !it->cmd && !it->kill && !it->apps) {
+				wlr_log(WLR_ERROR, "config: menu: \"%s\" has neither cmd, items, "
+						"kill nor apps", it->name);
 				lua_pop(L, 1);
 				continue;
 			}
@@ -1324,6 +1327,7 @@ load_menu(Config *c, lua_State *L)
 	m->width = field_int(L, t, "width", m->width);
 	m->row_height = field_int(L, t, "row_height", m->row_height);
 	m->hover_delay = field_int(L, t, "hover_delay", m->hover_delay);
+	m->apps_max = field_int(L, t, "apps_max", m->apps_max);
 	m->titlebar_height = field_int(L, t, "titlebar_height", m->titlebar_height);
 	m->titlebar_padding = field_int(L, t, "titlebar_padding", m->titlebar_padding);
 
@@ -1354,6 +1358,10 @@ load_menu(Config *c, lua_State *L)
 		m->width = 1;
 	if (m->hover_delay < 0)
 		m->hover_delay = 0;
+	if (m->apps_max < 1)
+		m->apps_max = 1;
+	else if (m->apps_max > 100)
+		m->apps_max = 100;
 	if (m->titlebar_padding < 0)
 		m->titlebar_padding = 0;
 	if (m->titlebar_height < 0)

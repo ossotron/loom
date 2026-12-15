@@ -87,6 +87,8 @@ typedef struct {
 	int terminal;       /* run cmd inside the configured terminal */
 	int separator;
 	int urgent;         /* category titlebar uses the urgent colours */
+	int apps;           /* generate a submenu of installed XDG applications */
+	int apps_max;       /* per-item override of menu.apps_max, 0 = use global */
 } MenuItemCfg;
 
 struct MenuCfg {
@@ -105,6 +107,7 @@ typedef struct {
 	int width;          /* minimum panel width */
 	int row_height;
 	int hover_delay;    /* ms before a category opens under the mouse */
+	int apps_max;       /* visible rows in a generated "apps" submenu */
 	int titlebar_height;
 	int titlebar_padding;
 	float background[4], text[4], selected_background[4], selected_text[4];

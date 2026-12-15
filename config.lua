@@ -134,6 +134,7 @@ button_map = "lrm"
 --   подменю:     { name = "...", items = { ... } }
 --   разделитель: { separator = true }
 --   закрыть окно: { name = "...", kill = true } -- клик по окну закрывает его
+--   все приложения: { name = "...", apps = true } -- XDG .desktop, прокрутка колесом
 menu = {
 	font        = "monospace:pixelsize=16:antialias=false",
 	terminal    = "foot",
@@ -141,6 +142,7 @@ menu = {
 	width       = 220,
 	row_height  = 30,
 	hover_delay = 200,             -- мс до открытия подменю под мышью
+	apps_max    = 6,               -- видимых строк в подменю "все приложения"
 
 	colors = {
 		background          = "#151515",
@@ -151,6 +153,8 @@ menu = {
 	},
 
 	items = {
+		{ name = "All apps", apps = true },
+		{ separator = true },
 		{ name = "Firefox",  cmd = "firefox" },
 		{ name = "Терминал", cmd = "foot" },
 		{ name = "Файлы",    cmd = "thunar" },
