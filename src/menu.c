@@ -1051,12 +1051,9 @@ hover(void)
 	/* delay, so that a submenu does not close while the pointer cuts across */
 	pending_level = level;
 	pending_item = item;
-	if (hover_timer) {
-		/* While the opener is held, submenus follow the pointer at once;
-		 * the config delay is only for a menu left open by a key. */
-		int delay = hold_button ? 1 : (S.hover_delay > 0 ? S.hover_delay : 1);
-		wl_event_source_timer_update(hover_timer, delay);
-	}
+	if (hover_timer)
+		wl_event_source_timer_update(hover_timer,
+				S.hover_delay > 0 ? S.hover_delay : 1);
 	redraw();
 }
 
