@@ -87,6 +87,7 @@ static int anchor_x, anchor_y;
 static double ptr_x, ptr_y;
 static int pending_level = -1, pending_item;
 static double scroll_acc;
+static uint32_t hold_button;  /* button held to keep the menu open, 0 = none */
 
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
@@ -550,6 +551,7 @@ teardown(void)
 	root = NULL;
 	depth = focus = 0;
 	scroll_acc = 0;
+	hold_button = 0;
 	is_open = 0;
 }
 
@@ -743,9 +745,12 @@ hover(void)
 	/* delay, so that a submenu does not close while the pointer cuts across */
 	pending_level = level;
 	pending_item = item;
-	if (hover_timer)
-		wl_event_source_timer_update(hover_timer,
-				S.hover_delay > 0 ? S.hover_delay : 1);
+	if (hover_timer) {
+		/* While the opener is held, submenus follow the pointer at once;
+		 * the config delay is only for a menu left open by a key. */
+		int delay = hold_button ? 1 : (S.hover_delay > 0 ? S.hover_delay : 1);
+		wl_event_source_timer_update(hover_timer, delay);
+	}
 	redraw();
 }
 
@@ -783,7 +788,34 @@ menu_button(uint32_t button, int pressed)
 {
 	int item, level;
 
-	if (!is_open || !pressed)
+	if (!is_open)
+		return;
+
+	/* Held-open menu: the press already opened it, the release picks the
+	 * row under the pointer.  Other buttons are ignored so the pointer can
+	 * sweep across submenus without accidentally activating anything. */
+	if (hold_button) {
+		if (button != hold_button || pressed)
+			return;
+		level = hit(&item);
+		if (level < 0 || item < 0) { /* released beside a row: dismiss */
+			menu_close();
+			return;
+		}
+		focus = level;
+		panels[level].sel = item;
+		pending_level = -1;
+		if (hover_timer)
+			wl_event_source_timer_update(hover_timer, 0);
+		depth = level + 1;
+		activate();
+		if (is_open)
+			redraw();
+		return;
+	}
+
+	/* Menu opened from a key: keep the old click-to-activate behaviour. */
+	if (!pressed)
 		return;
 	level = hit(&item);
 	if (level < 0) { /* a click beside the menu closes it */
@@ -800,6 +832,12 @@ menu_button(uint32_t button, int pressed)
 	activate();
 	if (is_open)
 		redraw();
+}
+
+void
+menu_set_hold(uint32_t button)
+{
+	hold_button = button;
 }
 
 void
@@ -887,6 +925,7 @@ menu_open(int x, int y, const struct wlr_box *mbox)
 {
 	if (is_open)
 		menu_close();
+	hold_button = 0;
 	if (!root_tree || !config.menu.root) {
 		wlr_log(WLR_ERROR, "menu: nothing to show, add a `menu = { items = {...} }` "
 				"table to config.lua");

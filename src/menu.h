@@ -53,6 +53,10 @@ int menu_key_repeats(xkb_keysym_t sym);
 /* Pointer, in layout coordinates. */
 void menu_motion(double x, double y);
 void menu_button(uint32_t button, int pressed);
+/* Mark the button that opened the menu as "held": the menu stays open while
+ * it is down and activation happens on its release.  Called by the compositor
+ * right after a mouse binding opened the menu. */
+void menu_set_hold(uint32_t button);
 void menu_axis(double delta);
 
 #endif /* EVE_MENU_H */

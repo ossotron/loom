@@ -1184,8 +1184,8 @@ buttonpress(struct wl_listener *listener, void *data)
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
-	/* pop-up menu: it gets every click (also the release of the one that
-	 * opened it, which it ignores), clients see none */
+	/* pop-up menu: it gets every click, including the release of the button
+	 * that opened it (that release activates the hovered row), clients see none */
 	if (menu_is_open()) {
 		menu_button(event->button,
 				event->state == WL_POINTER_BUTTON_STATE_PRESSED);
@@ -1271,6 +1271,10 @@ buttonpress(struct wl_listener *listener, void *data)
           //                         /     click        /
 					event->button == b->button && click == b->click && b->func) {
 				b->func(&b->arg);
+				/* A mouse-bound menu stays open while that button is down;
+				 * its release picks the row the pointer ends up over. */
+				if (menu_is_open())
+					menu_set_hold(event->button);
 				return;
 			}
 		}
