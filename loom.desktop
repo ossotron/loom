@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Loom
+Comment=Loom Wayland compositor
+Exec=loom
+Type=Application

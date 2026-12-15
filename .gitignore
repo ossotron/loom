@@ -1,0 +1,4 @@
+*.o
+/eve
+/loom
+*-protocol.h
