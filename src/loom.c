@@ -47,6 +47,7 @@
 #include <wlr/types/wlr_output_power_management_v1.h>
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/types/wlr_pointer_gestures_v1.h>
 #include <wlr/types/wlr_presentation_time.h>
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
@@ -428,6 +429,13 @@ static void urgent(struct wl_listener *listener, void *data);
 static void view(const Arg *arg);
 static void virtualkeyboard(struct wl_listener *listener, void *data);
 static void virtualpointer(struct wl_listener *listener, void *data);
+static void swipe_begin(struct wl_listener *listener, void *data);
+static void swipe_update(struct wl_listener *listener, void *data);
+static void swipe_end(struct wl_listener *listener, void *data);
+static void pinch_begin(struct wl_listener *listener, void *data);
+static void pinch_update(struct wl_listener *listener, void *data);
+static void pinch_end(struct wl_listener *listener, void *data);
+static uint64_t eve_monotonic_ms(void);
 static Monitor *xytomon(double x, double y);
 static void xytonode(double x, double y, struct wlr_surface **psurface,
 		Client **pc, LayerSurface **pl, double *nx, double *ny);
@@ -633,6 +641,13 @@ static struct wl_list mons;
 static Monitor *selmon;
 static struct wl_list savedstates;
 
+/* touchpad gestures */
+static struct wlr_pointer_gestures_v1 *pointer_gestures;
+static int gesture_swipe_fingers;
+static int gesture_pinch_fingers;
+static double gesture_pinch_last_scale;
+
+
 /* input devices tracked so trackpad settings can be reapplied on reload */
 typedef struct {
 	struct wl_list link;
@@ -647,6 +662,12 @@ static struct wl_listener cursor_button = {.notify = buttonpress};
 static struct wl_listener cursor_frame = {.notify = cursorframe};
 static struct wl_listener cursor_motion = {.notify = motionrelative};
 static struct wl_listener cursor_motion_absolute = {.notify = motionabsolute};
+static struct wl_listener cursor_swipe_begin = {.notify = swipe_begin};
+static struct wl_listener cursor_swipe_update = {.notify = swipe_update};
+static struct wl_listener cursor_swipe_end = {.notify = swipe_end};
+static struct wl_listener cursor_pinch_begin = {.notify = pinch_begin};
+static struct wl_listener cursor_pinch_update = {.notify = pinch_update};
+static struct wl_listener cursor_pinch_end = {.notify = pinch_end};
 static struct wl_listener gpu_reset = {.notify = gpureset};
 static struct wl_listener layout_change = {.notify = updatemons};
 static struct wl_listener new_idle_inhibitor = {.notify = createidleinhibitor};
@@ -1456,6 +1477,12 @@ cleanuplisteners(void)
 	wl_list_remove(&cursor_frame.link);
 	wl_list_remove(&cursor_motion.link);
 	wl_list_remove(&cursor_motion_absolute.link);
+	wl_list_remove(&cursor_swipe_begin.link);
+	wl_list_remove(&cursor_swipe_update.link);
+	wl_list_remove(&cursor_swipe_end.link);
+	wl_list_remove(&cursor_pinch_begin.link);
+	wl_list_remove(&cursor_pinch_update.link);
+	wl_list_remove(&cursor_pinch_end.link);
 	wl_list_remove(&gpu_reset.link);
 	wl_list_remove(&new_idle_inhibitor.link);
 	wl_list_remove(&layout_change.link);
@@ -1979,6 +2006,195 @@ cursorframe(struct wl_listener *listener, void *data)
 	/* Notify the client with pointer focus of the frame event. */
 	wlr_seat_pointer_notify_frame(seat);
 }
+
+static Monitor *
+gesture_monitor(void)
+{
+	Monitor *m = xytomon(cursor->x, cursor->y);
+	return m ? m : selmon;
+}
+
+void
+swipe_begin(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_swipe_begin_event *event = data;
+
+	wlr_pointer_gestures_v1_send_swipe_begin(pointer_gestures, seat,
+			event->time_msec, event->fingers);
+	if (event->fingers != 3)
+		return;
+	if (locked || menu_is_open() || killpick || spawnregion_active)
+		return;
+	if (cursor_mode == CurMove || cursor_mode == CurResize || canvas_panning)
+		return;
+
+	gesture_swipe_fingers = event->fingers;
+	anim_cancel(gesture_monitor());
+	/* prevent the focused client from getting confused by a gesture takeover */
+	wlr_seat_pointer_notify_clear_focus(seat);
+	canvas_panning = 1;
+	vtrack_reset();
+	canvas_pan_cum_x = 0.0;
+	canvas_pan_cum_y = 0.0;
+	canvas_pan_last_x = cursor->x;
+	canvas_pan_last_y = cursor->y;
+	canvas_pan_accum_x = 0.0f;
+	canvas_pan_accum_y = 0.0f;
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "grab");
+	cursor_mode = CurMove;
+}
+
+void
+swipe_update(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_swipe_update_event *event = data;
+	Monitor *m;
+	double pdx_f, pdy_f;
+	int pdx, pdy, tagidx;
+	Client *pc;
+
+	wlr_pointer_gestures_v1_send_swipe_update(pointer_gestures, seat,
+			event->time_msec, event->dx, event->dy);
+	if (gesture_swipe_fingers != 3 || !canvas_panning)
+		return;
+	m = gesture_monitor();
+	if (!m)
+		return;
+	tagidx = getcurrenttag(m);
+	if (movecanvasmouse_multiplier_is_affected_by_zoom) {
+		double s = fabs(m->zoom_scale) < 1e-9 ? 1.0 : m->zoom_scale;
+		pdx_f = event->dx * canvas_pan_multiplier / s;
+		pdy_f = event->dy * canvas_pan_multiplier / s;
+	} else {
+		pdx_f = event->dx * canvas_pan_multiplier;
+		pdy_f = event->dy * canvas_pan_multiplier;
+	}
+	canvas_pan_accum_x += (float)pdx_f;
+	canvas_pan_accum_y += (float)pdy_f;
+	pdx = (int)canvas_pan_accum_x;
+	pdy = (int)canvas_pan_accum_y;
+	canvas_pan_accum_x -= pdx;
+	canvas_pan_accum_y -= pdy;
+	if (pdx == 0 && pdy == 0)
+		return;
+	if (config.canvassmooth > 0.0 && m->wlr_output->enabled) {
+		if (m->cdrag_x == 0.0 && m->cdrag_y == 0.0) {
+			m->cdrag_rx = m->cdrag_ry = 0.0;
+			m->cdrag_last_ms = eve_monotonic_ms();
+		}
+		m->cdrag_tag = tagidx;
+		m->cdrag_x += pdx;
+		m->cdrag_y += pdy;
+		wlr_output_schedule_frame(m->wlr_output);
+	} else {
+		m->canvas[tagidx].cx += pdx;
+		m->canvas[tagidx].cy += pdy;
+		wl_list_for_each(pc, &clients, link) {
+			if (!VISIBLEON(pc, m))
+				continue;
+			pc->geom.x += pdx;
+			pc->geom.y += pdy;
+		}
+		zoom_apply(m);
+	}
+	canvas_pan_cum_x += pdx;
+	canvas_pan_cum_y += pdy;
+	vtrack_add(canvas_pan_cum_x, canvas_pan_cum_y);
+}
+
+void
+swipe_end(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_swipe_end_event *event = data;
+	Monitor *m;
+	double fvx = 0.0, fvy = 0.0;
+
+	wlr_pointer_gestures_v1_send_swipe_end(pointer_gestures, seat,
+			event->time_msec, event->cancelled);
+	if (gesture_swipe_fingers != 3)
+		return;
+	gesture_swipe_fingers = 0;
+	if (!canvas_panning)
+		return;
+	canvas_panning = 0;
+	cursor_mode = CurNormal;
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	m = gesture_monitor();
+	if (!event->cancelled && config.inertiacanvas && m && vtrack_velocity(&fvx, &fvy))
+		fling_start(m, fvx, fvy);
+}
+
+void
+pinch_begin(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_pinch_begin_event *event = data;
+
+	wlr_pointer_gestures_v1_send_pinch_begin(pointer_gestures, seat,
+			event->time_msec, event->fingers);
+	if (event->fingers < 2 || locked || menu_is_open() || killpick || spawnregion_active)
+		return;
+	if (cursor_mode == CurMove || cursor_mode == CurResize)
+		return;
+	gesture_pinch_fingers = event->fingers;
+	gesture_pinch_last_scale = 1.0;
+	anim_cancel(gesture_monitor());
+}
+
+void
+pinch_update(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_pinch_update_event *event = data;
+	Monitor *m;
+	double ds, old_s, new_s, fx, fy;
+
+	wlr_pointer_gestures_v1_send_pinch_update(pointer_gestures, seat,
+			event->time_msec, event->dx, event->dy,
+			event->scale, event->rotation);
+	m = gesture_monitor();
+	if (gesture_pinch_fingers < 2 || !m)
+		return;
+
+	old_s = fabs(m->zoom_scale) < 1e-9 ? 1.0 : m->zoom_scale;
+
+	/* Two-finger pan while pinching. */
+	if (fabs(event->dx) > 0.01 || fabs(event->dy) > 0.01) {
+		m->zoom_pan_x += event->dx;
+		m->zoom_pan_y += event->dy;
+	}
+
+	ds = event->scale / (gesture_pinch_last_scale > 0.001 ? gesture_pinch_last_scale : 1.0);
+	gesture_pinch_last_scale = event->scale;
+	if (ds < 0.98 || ds > 1.02) {
+		new_s = old_s * ds;
+		if (new_s < ZOOMMIN) new_s = ZOOMMIN;
+		if (new_s > ZOOMMAX) new_s = ZOOMMAX;
+		fx = cursor->x;
+		fy = cursor->y;
+		m->zoom_anchor_fx = fx;
+		m->zoom_anchor_fy = fy;
+		m->zoom_anchor_lx = (fx - m->zoom_pan_x) / old_s;
+		m->zoom_anchor_ly = (fy - m->zoom_pan_y) / old_s;
+		m->zoom_target = new_s;
+		m->zoom_scale = new_s;
+		m->zoom_pan_x = fx - m->zoom_anchor_lx * new_s;
+		m->zoom_pan_y = fy - m->zoom_anchor_ly * new_s;
+	}
+	m->zoom_anim_t = 1.0;
+	m->zoom_popups_dirty = 1;
+	zoom_apply(m);
+}
+
+void
+pinch_end(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_pinch_end_event *event = data;
+
+	wlr_pointer_gestures_v1_send_pinch_end(pointer_gestures, seat,
+			event->time_msec, event->cancelled);
+	gesture_pinch_fingers = 0;
+	gesture_pinch_last_scale = 1.0;
+}
+
 
 void
 cursorwarptohint(void)
@@ -4049,6 +4265,14 @@ setup(void)
 	wl_signal_add(&cursor->events.button, &cursor_button);
 	wl_signal_add(&cursor->events.axis, &cursor_axis);
 	wl_signal_add(&cursor->events.frame, &cursor_frame);
+
+	pointer_gestures = wlr_pointer_gestures_v1_create(dpy);
+	wl_signal_add(&cursor->events.swipe_begin, &cursor_swipe_begin);
+	wl_signal_add(&cursor->events.swipe_update, &cursor_swipe_update);
+	wl_signal_add(&cursor->events.swipe_end, &cursor_swipe_end);
+	wl_signal_add(&cursor->events.pinch_begin, &cursor_pinch_begin);
+	wl_signal_add(&cursor->events.pinch_update, &cursor_pinch_update);
+	wl_signal_add(&cursor->events.pinch_end, &cursor_pinch_end);
   
   /* tablet-input */
   wl_signal_add(&cursor->events.tablet_tool_proximity, &tablet_tool_proximity);
