@@ -119,6 +119,10 @@ typedef struct {
 } MenuSettings;
 
 typedef struct {
+	/* autostart: shell commands run once after the Wayland socket is ready */
+	char **autostart;
+	size_t n_autostart;
+
 	/* appearance */
 	int tabletmaptosurface;
 	int sloppyfocus;

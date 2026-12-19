@@ -1499,9 +1499,45 @@ config_defaults(Config *c)
 }
 
 static void
+load_autostart(Config *c, lua_State *L)
+{
+	char **cmds;
+	size_t n, count, i;
+
+	lua_getglobal(L, "autostart");
+	if (!lua_istable(L, -1)) {
+		lua_pop(L, 1);
+		return;
+	}
+
+	n = (size_t)lua_rawlen(L, -1);
+	if (n == 0) {
+		lua_pop(L, 1);
+		return;
+	}
+
+	cmds = own(c, n * sizeof(*cmds));
+	count = 0;
+	for (i = 1; i <= n; i++) {
+		lua_rawgeti(L, -1, (lua_Integer)i);
+		if (lua_type(L, -1) == LUA_TSTRING) {
+			const char *s = lua_tostring(L, -1);
+			if (s && *s)
+				cmds[count++] = own_str(c, s);
+		}
+		lua_pop(L, 1);
+	}
+	c->autostart = cmds;
+	c->n_autostart = count;
+	lua_pop(L, 1);
+}
+
+static void
 load_all(Config *c, lua_State *L)
 {
 	int top;
+
+	load_autostart(c, L);
 
 	c->tabletmaptosurface = global_bool(L, "tabletmaptosurface",
 			c->tabletmaptosurface);

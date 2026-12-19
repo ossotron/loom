@@ -12,6 +12,14 @@ CENTER_NEW_WINDOWS = false
 SNAP_GAP = 2                       -- зазор между окнами, прилипшими друг к другу
 log_level = "error"
 
+-- автозапуск: каждая команда выполняется один раз при входе в сессию,
+-- после того как сокет Wayland готов. Команды идут через /bin/sh -c.
+-- autostart = {
+--     "foot",
+--     "min",
+-- }
+autostart = {}
+
 cursortheme = "xcursor-plan9"
 cursorsize = 24
 
@@ -172,8 +180,8 @@ menu = {
 		{ name = "Система", items = {
 			{ name = "htop", cmd = "htop", terminal = true },
 			{ name = "Питание", items = {
-				{ name = "Перезагрузить", cmd = "systemctl reboot" },
-				{ name = "Выключить",     cmd = "systemctl poweroff" },
+				{ name = "Перезагрузить", cmd = "sudo shutdown -r", terminal = true },
+				{ name = "Выключить",     cmd = "sudo shutdown -p", terminal = true },
 			}},
 		}},
 	},

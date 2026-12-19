@@ -3902,6 +3902,26 @@ run(char *startup_cmd)
 	if (!wlr_backend_start(backend))
 		die("startup: backend_start");
 
+	/* autostart: each command from config.lua gets its own shell, independent
+	 * of the spawn lock used for interactive launches */
+	{
+		size_t i;
+		pid_t pid;
+
+		for (i = 0; i < config.n_autostart; i++) {
+			pid = fork();
+			if (pid < 0)
+				continue;
+			if (pid == 0) {
+				dup2(STDERR_FILENO, STDOUT_FILENO);
+				setsid();
+				execl("/bin/sh", "/bin/sh", "-c",
+						config.autostart[i], NULL);
+				die("autostart: execl %s:", config.autostart[i]);
+			}
+		}
+	}
+
 	/* Now that the socket exists and the backend is started, run the startup command */
 	if (startup_cmd) {
 		int piperw[2];
