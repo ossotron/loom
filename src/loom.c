@@ -364,6 +364,7 @@ static void keypressmod(struct wl_listener *listener, void *data);
 static int keyrepeat(void *data);
 static void killclient(const Arg *arg);
 static void menuopen(const Arg *arg);
+static void shellcmd(const Arg *arg);
 static int killpick;            /* "close window": waiting for a click on a window */
 static Client *killpick_hover;  /* the window under the pointer, highlighted */
 static void killpick_button(uint32_t button, int pressed);
@@ -999,6 +1000,7 @@ static const Action actions[] = {
 	{ "spawnregion", spawnregion },
 	{ "reloadconfig", reloadconfig },
 	{ "menu", menuopen },
+	{ "run", shellcmd },
 };
 
 /* function implementations */
@@ -2888,6 +2890,27 @@ menu_host_launch(const char *command)
 	Arg arg = { .v = argv };
 
 	spawn(&arg);
+}
+
+/* Run a shell command without the interactive spawn lock: volume and
+ * brightness keys must fire every time, even while an app is launching. */
+static void
+shellcmd(const Arg *arg)
+{
+	const char **argv = arg && arg->v ? (const char **)arg->v : NULL;
+	pid_t pid;
+
+	if (!argv || !argv[0])
+		return;
+	pid = fork();
+	if (pid < 0)
+		return;
+	if (pid == 0) {
+		dup2(STDERR_FILENO, STDOUT_FILENO);
+		setsid();
+		execvp(argv[0], (char *const *)argv);
+		die("run: execvp %s:", argv[0]);
+	}
 }
 
 /* the pointer was ours while the menu was open: hand it back to whatever is
