@@ -210,7 +210,7 @@ keys = {
 	{ mod = "", key = "XF86AudioRaiseVolume", action = "run", arg = { sh = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+" } },
 	{ mod = "", key = "XF86AudioLowerVolume", action = "run", arg = { sh = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-" } },
 	{ mod = "", key = "XF86AudioMute",        action = "run", arg = { sh = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" } },
-	{ mod = "", key = "XF86MonBrightnessUp",   action = "run", arg = { sh = "brightnessctl set +5%" } },
+	{ mod = "", key = "XF86MonBrightnessUp",   action = "run", arg = { sh = "brightnessctl set 5%+" } },
 	{ mod = "", key = "XF86MonBrightnessDown", action = "run", arg = { sh = "brightnessctl set 5%-" } },
 
 	-- канвас и зум
