@@ -285,8 +285,9 @@ const char *config_path(void);
 struct wl_event_loop;
 
 /*
- * Watch the configuration file with inotify and call on_reload() (debounced)
- * after it has been modified, replaced or recreated.  Editors that save via
+ * Watch the configuration file and every file/directory pulled in with
+ * include()/include_dir() via inotify and call on_reload() (debounced) after
+ * one has been modified, replaced, recreated or removed.  Editors that save via
  * rename and symlinked configs (dotfile managers) are handled.  on_reload is
  * expected to call config_reload() and apply the result.
  */

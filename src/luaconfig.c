@@ -5,13 +5,15 @@
  * intentionally mirror the old config.h names so the migration is obvious.
  * The file is parsed once at startup and can be reparsed at runtime with
  * config_reload() (SIGHUP, the reloadconfig key action, or automatically
- * when the file is saved, see config_watch_start()).
+ * when the file or an included file is saved, see config_watch_start()).
+ * Scripts can pull in more files with include(path) or include_dir(dir).
  */
 
 /* The Makefile only asks for POSIX 2008, which hides realpath() in glibc. */
 #define _XOPEN_SOURCE 700
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -20,6 +22,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <linux/input-event-codes.h>
@@ -1725,10 +1728,290 @@ load_all(Config *c, lua_State *L)
 	load_menu(c, L);
 }
 
+typedef struct {
+	char **v;
+	size_t n, cap;
+} StrVec;
+
+typedef struct {
+	char **stack; /* file currently being executed, innermost last */
+	size_t depth, cap;
+	StrVec files;
+	StrVec dirs;
+} LoadCtx;
+
+static LoadCtx *g_load_ctx;
+static StrVec g_included_files;
+static StrVec g_included_dirs;
+
+static void
+strvec_push(StrVec *v, const char *s)
+{
+	char *copy = strdup(s);
+
+	if (!copy) {
+		fprintf(stderr, "eve: out of memory while loading config\n");
+		exit(EXIT_FAILURE);
+	}
+	if (v->n == v->cap) {
+		size_t cap = v->cap ? v->cap * 2 : 8;
+		char **grown = realloc(v->v, cap * sizeof(*grown));
+		if (!grown) {
+			free(copy);
+			fprintf(stderr, "eve: out of memory while loading config\n");
+			exit(EXIT_FAILURE);
+		}
+		v->v = grown;
+		v->cap = cap;
+	}
+	v->v[v->n++] = copy;
+}
+
+static int
+strvec_has(const StrVec *v, const char *s)
+{
+	size_t i;
+
+	for (i = 0; i < v->n; i++)
+		if (strcmp(v->v[i], s) == 0)
+			return 1;
+	return 0;
+}
+
+static void
+strvec_free(StrVec *v)
+{
+	size_t i;
+
+	for (i = 0; i < v->n; i++)
+		free(v->v[i]);
+	free(v->v);
+	memset(v, 0, sizeof(*v));
+}
+
+static void
+load_stack_push(LoadCtx *ctx, const char *path)
+{
+	char *copy = strdup(path);
+
+	if (!copy) {
+		fprintf(stderr, "eve: out of memory while loading config\n");
+		exit(EXIT_FAILURE);
+	}
+	if (ctx->depth == ctx->cap) {
+		size_t cap = ctx->cap ? ctx->cap * 2 : 8;
+		char **grown = realloc(ctx->stack, cap * sizeof(*grown));
+		if (!grown) {
+			free(copy);
+			fprintf(stderr, "eve: out of memory while loading config\n");
+			exit(EXIT_FAILURE);
+		}
+		ctx->stack = grown;
+		ctx->cap = cap;
+	}
+	ctx->stack[ctx->depth++] = copy;
+}
+
+static void
+load_stack_pop(LoadCtx *ctx)
+{
+	if (ctx->depth > 0)
+		free(ctx->stack[--ctx->depth]);
+}
+
+static char *
+path_dirname(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	size_t len;
+	char *dir;
+
+	if (!slash)
+		return strdup(".");
+	if (slash == path)
+		return strdup("/");
+	len = (size_t)(slash - path);
+	dir = malloc(len + 1);
+	if (!dir)
+		return NULL;
+	memcpy(dir, path, len);
+	dir[len] = '\0';
+	return dir;
+}
+
+static char *
+join_path(const char *dir, const char *name)
+{
+	size_t dlen = strlen(dir), nlen = strlen(name);
+	char *out = malloc(dlen + nlen + 2);
+
+	if (!out)
+		return NULL;
+	snprintf(out, dlen + nlen + 2, "%s/%s", dir, name);
+	return out;
+}
+
+/* Resolve an include path: ~ is the home directory, absolute paths are kept,
+ * relative paths are relative to the file that called include(). */
+static char *
+resolve_include_path(const char *arg)
+{
+	LoadCtx *ctx = g_load_ctx;
+	const char *base;
+	char *expanded = NULL, *dir, *out;
+	const char *p = arg;
+
+	if (arg[0] == '~' && arg[1] == '/') {
+		const char *home = getenv("HOME");
+
+		if (home && *home) {
+			size_t hlen = strlen(home), rlen = strlen(arg + 1);
+			expanded = malloc(hlen + rlen + 1);
+			if (!expanded)
+				return NULL;
+			snprintf(expanded, hlen + rlen + 1, "%s%s", home, arg + 1);
+			p = expanded;
+		}
+	}
+	if (p[0] == '/') {
+		out = strdup(p);
+	} else {
+		base = (ctx && ctx->depth > 0) ? ctx->stack[ctx->depth - 1]
+			: (g_config_path ? g_config_path : ".");
+		dir = path_dirname(base);
+		out = dir ? join_path(dir, p) : NULL;
+		free(dir);
+	}
+	free(expanded);
+	return out;
+}
+
+static int
+load_chunk(lua_State *L, const char *path)
+{
+	LoadCtx *ctx = g_load_ctx;
+	int rc;
+
+	load_stack_push(ctx, path);
+	rc = luaL_loadfile(L, path);
+	if (rc == LUA_OK)
+		rc = lua_pcall(L, 0, 0, 0);
+	load_stack_pop(ctx);
+	return rc;
+}
+
+static int
+lua_include(lua_State *L)
+{
+	const char *arg = luaL_checkstring(L, 1);
+	char *path = resolve_include_path(arg);
+	const char *msg;
+	int rc;
+
+	if (!path)
+		return luaL_error(L, "config: out of memory");
+	if (access(path, R_OK) != 0) {
+		int err = errno;
+
+		free(path);
+		return luaL_error(L, "config: cannot include \"%s\": %s", arg,
+				strerror(err));
+	}
+	if (g_load_ctx && !strvec_has(&g_load_ctx->files, path))
+		strvec_push(&g_load_ctx->files, path);
+	rc = load_chunk(L, path);
+	free(path);
+	if (rc != LUA_OK) {
+		msg = lua_tostring(L, -1);
+		if (!msg)
+			msg = "unknown error";
+		lua_pushfstring(L, "config: %s", msg);
+		return lua_error(L);
+	}
+	return 0;
+}
+
+static int
+cmp_strp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int
+lua_include_dir(lua_State *L)
+{
+	const char *arg = luaL_checkstring(L, 1);
+	char *dir = resolve_include_path(arg);
+	DIR *dp;
+	struct dirent *de;
+	StrVec names = {0};
+	size_t i;
+	int err;
+
+	if (!dir)
+		return luaL_error(L, "config: out of memory");
+	dp = opendir(dir);
+	if (!dp) {
+		err = errno;
+		free(dir);
+		return luaL_error(L,
+				"config: cannot include directory \"%s\": %s", arg,
+				strerror(err));
+	}
+	while ((de = readdir(dp))) {
+		size_t len = strlen(de->d_name);
+		char *full;
+		struct stat st;
+
+		if (de->d_name[0] == '.' || len <= 4
+				|| strcmp(de->d_name + len - 4, ".lua") != 0)
+			continue;
+		full = join_path(dir, de->d_name);
+		if (!full)
+			continue;
+		if (stat(full, &st) == 0 && S_ISREG(st.st_mode))
+			strvec_push(&names, de->d_name);
+		free(full);
+	}
+	closedir(dp);
+	qsort(names.v, names.n, sizeof(*names.v), cmp_strp);
+	if (g_load_ctx && !strvec_has(&g_load_ctx->dirs, dir))
+		strvec_push(&g_load_ctx->dirs, dir);
+
+	for (i = 0; i < names.n; i++) {
+		char *full = join_path(dir, names.v[i]);
+		int rc;
+
+		if (!full) {
+			strvec_free(&names);
+			free(dir);
+			return luaL_error(L, "config: out of memory");
+		}
+		if (!strvec_has(&g_load_ctx->files, full))
+			strvec_push(&g_load_ctx->files, full);
+		rc = load_chunk(L, full);
+		free(full);
+		if (rc != LUA_OK) {
+			const char *msg = lua_tostring(L, -1);
+
+			if (!msg)
+				msg = "unknown error";
+			lua_pushfstring(L, "config: %s", msg);
+			strvec_free(&names);
+			free(dir);
+			return lua_error(L);
+		}
+	}
+	strvec_free(&names);
+	free(dir);
+	return 0;
+}
+
 static int
 load_file(Config *c, const char *path)
 {
 	lua_State *L = luaL_newstate();
+	LoadCtx ctx = {0};
 	int rc;
 
 	if (!L) {
@@ -1736,17 +2019,31 @@ load_file(Config *c, const char *path)
 		return -1;
 	}
 	luaL_openlibs(L);
+	lua_register(L, "include", lua_include);
+	lua_register(L, "include_dir", lua_include_dir);
 
-	rc = luaL_loadfile(L, path);
-	if (rc == LUA_OK)
-		rc = lua_pcall(L, 0, 0, 0);
+	g_load_ctx = &ctx;
+	rc = load_chunk(L, path);
+	g_load_ctx = NULL;
 	if (rc != LUA_OK) {
 		wlr_log(WLR_ERROR, "config: %s: %s", path, lua_tostring(L, -1));
+		while (ctx.depth > 0)
+			load_stack_pop(&ctx);
+		free(ctx.stack);
+		strvec_free(&ctx.files);
+		strvec_free(&ctx.dirs);
 		lua_close(L);
 		return -1;
 	}
 
 	load_all(c, L);
+	while (ctx.depth > 0)
+		load_stack_pop(&ctx);
+	free(ctx.stack);
+	strvec_free(&g_included_files);
+	strvec_free(&g_included_dirs);
+	g_included_files = ctx.files;
+	g_included_dirs = ctx.dirs;
 	lua_close(L);
 	return 0;
 }
@@ -1807,15 +2104,46 @@ config_path(void)
 
 typedef struct {
 	int wd;
-	char *name; /* file name inside the watched directory */
+	char *name; /* file name inside the watched directory, NULL = any */
 } Watch;
 
 static struct wl_event_source *g_watch_src;
 static struct wl_event_source *g_watch_timer;
 static int g_watch_fd = -1;
-static Watch g_watches[2];
-static size_t g_nwatches;
+static Watch *g_watches;
+static size_t g_nwatches, g_watchcap;
 static void (*g_on_reload)(void);
+
+static int
+watch_store(int wd, char *name)
+{
+	size_t i;
+
+	for (i = 0; i < g_nwatches; i++) {
+		if (g_watches[i].wd == wd
+				&& ((!g_watches[i].name && !name)
+					|| (g_watches[i].name && name
+						&& strcmp(g_watches[i].name, name) == 0))) {
+			free(name);
+			return 0;
+		}
+	}
+	if (g_nwatches == g_watchcap) {
+		size_t cap = g_watchcap ? g_watchcap * 2 : 8;
+		Watch *grown = realloc(g_watches, cap * sizeof(*grown));
+
+		if (!grown) {
+			free(name);
+			return -1;
+		}
+		g_watches = grown;
+		g_watchcap = cap;
+	}
+	g_watches[g_nwatches].wd = wd;
+	g_watches[g_nwatches].name = name;
+	g_nwatches++;
+	return 0;
+}
 
 /* Watch the directory containing path; returns 0 on success. */
 static int
@@ -1825,9 +2153,6 @@ watch_add(const char *path)
 	char *dir;
 	char *name;
 	int wd;
-
-	if (g_nwatches >= sizeof(g_watches) / sizeof(g_watches[0]))
-		return -1;
 
 	if (slash) {
 		size_t dlen = (size_t)(slash - path);
@@ -1855,7 +2180,7 @@ watch_add(const char *path)
 	/* the directory is watched, not the file: editors usually save by
 	 * writing a temporary file and renaming it over the original */
 	wd = inotify_add_watch(g_watch_fd, dir,
-			IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+			IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE);
 	free(dir);
 	if (wd < 0) {
 		wlr_log(WLR_ERROR, "config: cannot watch %s: %s", path,
@@ -1864,10 +2189,87 @@ watch_add(const char *path)
 		return -1;
 	}
 
-	g_watches[g_nwatches].wd = wd;
-	g_watches[g_nwatches].name = name;
-	g_nwatches++;
-	return 0;
+	return watch_store(wd, name);
+}
+
+/* Watch every change in a directory (used by include_dir). */
+static int
+watch_add_any(const char *dir)
+{
+	int wd = inotify_add_watch(g_watch_fd, dir,
+			IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE);
+
+	if (wd < 0) {
+		wlr_log(WLR_ERROR, "config: cannot watch %s: %s", dir,
+				strerror(errno));
+		return -1;
+	}
+	return watch_store(wd, NULL);
+}
+
+static void
+watch_add_file(const char *path)
+{
+	char *real;
+
+	if (watch_add(path) != 0)
+		return;
+	real = realpath(path, NULL);
+	if (real) {
+		if (strcmp(real, path) != 0)
+			watch_add(real);
+		free(real);
+	}
+}
+
+static void
+watch_add_directory(const char *dir)
+{
+	char *real;
+
+	if (watch_add_any(dir) != 0)
+		return;
+	real = realpath(dir, NULL);
+	if (real) {
+		if (strcmp(real, dir) != 0)
+			watch_add_any(real);
+		free(real);
+	}
+}
+
+static void
+watch_clear(void)
+{
+	size_t i, j;
+
+	for (i = 0; i < g_nwatches; i++) {
+		int seen = 0;
+
+		for (j = 0; j < i; j++)
+			if (g_watches[j].wd == g_watches[i].wd)
+				seen = 1;
+		if (!seen)
+			inotify_rm_watch(g_watch_fd, g_watches[i].wd);
+		free(g_watches[i].name);
+	}
+	g_nwatches = 0;
+}
+
+static void
+watch_rebuild(void)
+{
+	size_t i;
+
+	if (g_watch_fd < 0)
+		return;
+	watch_clear();
+	if (!g_config_path)
+		return;
+	watch_add_file(g_config_path);
+	for (i = 0; i < g_included_files.n; i++)
+		watch_add_file(g_included_files.v[i]);
+	for (i = 0; i < g_included_dirs.n; i++)
+		watch_add_directory(g_included_dirs.v[i]);
 }
 
 static int
@@ -1905,8 +2307,9 @@ watch_fd_cb(int fd, uint32_t mask, void *data)
 
 			if (ev->len > 0) {
 				for (i = 0; i < g_nwatches; i++) {
-					if (ev->wd == g_watches[i].wd &&
-							strcmp(ev->name, g_watches[i].name) == 0)
+					if (ev->wd == g_watches[i].wd
+							&& (!g_watches[i].name
+								|| strcmp(ev->name, g_watches[i].name) == 0))
 						hit = 1;
 				}
 			}
@@ -1923,8 +2326,6 @@ watch_fd_cb(int fd, uint32_t mask, void *data)
 void
 config_watch_start(struct wl_event_loop *loop, void (*on_reload)(void))
 {
-	char *real;
-
 	if (!g_config_path || g_watch_fd >= 0 || !loop)
 		return;
 
@@ -1935,16 +2336,9 @@ config_watch_start(struct wl_event_loop *loop, void (*on_reload)(void))
 	}
 
 	g_on_reload = on_reload;
-	watch_add(g_config_path);
-
-	/* config.lua may be a symlink into a dotfiles repository: edits then
-	 * happen next to the link target, so watch that directory as well */
-	real = realpath(g_config_path, NULL);
-	if (real) {
-		if (strcmp(real, g_config_path) != 0)
-			watch_add(real);
-		free(real);
-	}
+	/* config.lua and every included file (or include_dir) are watched;
+	 * symlinked configs are watched at both the link and its target */
+	watch_rebuild();
 
 	g_watch_timer = wl_event_loop_add_timer(loop, watch_timer_cb, NULL);
 	g_watch_src = wl_event_loop_add_fd(loop, g_watch_fd, WL_EVENT_READABLE,
@@ -1973,7 +2367,10 @@ config_watch_stop(void)
 	g_watch_fd = -1;
 	for (i = 0; i < g_nwatches; i++)
 		free(g_watches[i].name);
+	free(g_watches);
+	g_watches = NULL;
 	g_nwatches = 0;
+	g_watchcap = 0;
 	g_on_reload = NULL;
 }
 
@@ -2030,6 +2427,7 @@ config_reload(void)
 	old = config;
 	config = fresh;
 	free_contents(&old);
+	watch_rebuild();
 
 	wlr_log(WLR_INFO, "config: reloaded %s", g_config_path);
 	return 0;
