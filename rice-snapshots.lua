@@ -21,6 +21,7 @@ rices = {
 	["blue rice"] = {
 		files = {
 			"~/.config/loom/customization.lua",
+			"~/.config/loom/menu.lua",
 			-- "~/.config/gtk-3.0/settings.ini",
 			-- "~/.config/gtk-4.0/gtk.css",
 		},

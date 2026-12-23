@@ -6,8 +6,9 @@
 --   include_dir("config.d")      -- все *.lua из каталога по алфавиту
 
 -- Оформление (цвета, рамки, шрифты, меню, анимации) вынесено в customization.lua.
--- Этот include обязателен: без customization.lua конфигурация не загрузится.
+-- Эти include обязательны: без customization.lua и menu.lua конфигурация не загрузится.
 include("customization.lua")
+include("menu.lua")
 
 -- общее --------------------------------------------------------------------
 sloppyfocus = true                 -- фокус следует за мышью
