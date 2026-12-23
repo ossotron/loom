@@ -502,6 +502,7 @@ static void popup_zoom_destroy(struct wl_listener *listener, void *data);
 static void spawnregion(const Arg *arg);
 static void spawnregion_update_rect(void);
 static void spawnregion_finish(void);
+static void spawnregion_cancel(void);
 /* spawnregion_end */
 /* tablet-input */
 static void createtablet(struct wlr_input_device *device);
@@ -2937,10 +2938,16 @@ menuopen(const Arg *arg)
 	(void)arg;
 	if (menu_is_open()) /* a held key binding repeats: do not reopen */
 		return;
-	/* same situations in which spawn() refuses to start anything, plus drags */
-	if (locked || killpick || waiting_geo_client || spawnregion_active
-			|| cursor_mode == CurMove || cursor_mode == CurResize
+	if (locked || killpick)
+		return;
+	/* A pending spawn region would make spawn() refuse to start anything the
+	 * menu launches (and keep the menu from opening at all).  Opening the menu
+	 * abandons that prompt and shows the waiting window at its current size. */
+	if (waiting_geo_client || spawnregion_active
 			|| cursor_mode == CurSpawnRegion)
+		spawnregion_cancel();
+	/* drags still block the menu */
+	if (cursor_mode == CurMove || cursor_mode == CurResize)
 		return;
 	if (!(m = xytomon(cursor->x, cursor->y)))
 		m = selmon;
@@ -5037,8 +5044,13 @@ unmapnotify(struct wl_listener *listener, void *data)
 		wl_list_remove(&c->flink);
 	}
   
-  if (c == waiting_geo_client)
+  if (c == waiting_geo_client) {
     waiting_geo_client = NULL;
+    /* the window waiting for its region is gone: drop the prompt so it
+     * cannot leave spawnregion_active stuck and block the menu forever */
+    if (spawnregion_active || cursor_mode == CurSpawnRegion)
+      spawnregion_cancel();
+  }
 	if (c == killpick_hover)
 		killpick_hover = NULL;
 	if (c == focus_hold)
@@ -7517,10 +7529,10 @@ spawnregion_update_rect(void)
 	}
 }
 
-void
-spawnregion_finish(void)
+static void
+spawnregion_hide_overlay(void)
 {
-	int x, y, w, h;
+	int was_dragging = cursor_mode == CurSpawnRegion;
 
 	if (spawnregion_rect)
 		wlr_scene_node_set_enabled(&spawnregion_rect->node, 0);
@@ -7531,9 +7543,35 @@ spawnregion_finish(void)
 				wlr_scene_node_set_enabled(&spawnregion_border[i]->node, 0);
 	}
 
-	spawnregion_active = 0;
-	cursor_mode = CurNormal;
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	if (spawnregion_active || was_dragging) {
+		spawnregion_active = 0;
+		if (was_dragging)
+			cursor_mode = CurNormal;
+		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	}
+}
+
+/* Abandon region selection without resizing the waiting window: show it where
+ * it is and clear the overlay/cursor state. */
+void
+spawnregion_cancel(void)
+{
+	spawnregion_hide_overlay();
+	has_pending_spawn_geo = 0;
+	if (waiting_geo_client) {
+		wlr_scene_node_set_enabled(&waiting_geo_client->scene->node, 1);
+		focusclient(waiting_geo_client, 1);
+		focus_hold = waiting_geo_client;
+		waiting_geo_client = NULL;
+	}
+}
+
+void
+spawnregion_finish(void)
+{
+	int x, y, w, h;
+
+	spawnregion_hide_overlay();
 
 	/* zoom */
 	if (selmon) {
