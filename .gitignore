@@ -1,4 +1,5 @@
 *.o
 /eve
 /loom
+/loom-rice
 *-protocol.h
