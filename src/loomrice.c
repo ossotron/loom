@@ -4,19 +4,19 @@
  * Configuration lives in ~/.config/loom/rices.lua (or
  * $XDG_CONFIG_HOME/loom/rices.lua, or -c PATH):
  *
- *   files = { "~/.config/loom/config.lua", "~/.config/gtk-3.0/settings.ini" }
- *   commands = { "pkill -USR1 some-app" }
  *   rices = {
  *     ["blue rice"] = {
- *       files = { "~/.config/other-app/colors.conf" },
+ *       files = {
+ *         "~/.config/loom/config.lua",
+ *         "~/.config/gtk-3.0/settings.ini",
+ *       },
  *       commands = { "swaybg -i ~/walls/blue.png" },
  *     },
  *   }
  *
- * Top-level `files` and `commands` are included in every rice; a rice may add
- * more of its own.  Applying a rice restores the files saved in its snapshot
- * and then runs its commands (useful for wallpaper setters, pywal, etc.).
- * Snapshots are stored in ~/.local/share/loom/rices/ (or $XDG_DATA_HOME).
+ * Applying a rice restores the files saved in its snapshot and then runs its
+ * commands (useful for wallpaper setters, pywal, etc.).  Snapshots are stored
+ * in ~/.local/share/loom/rices/ (or $XDG_DATA_HOME).
  *
  * Run without arguments for the terminal UI, or use the subcommands:
  *   loom-rice list
@@ -517,7 +517,6 @@ static int
 load_config(void)
 {
 	lua_State *L;
-	StrList base_files = {0}, base_cmds = {0};
 	Rice *fresh = NULL;
 	size_t nfresh = 0, capfresh = 0;
 	int rc;
@@ -537,13 +536,6 @@ load_config(void)
 		lua_close(L);
 		return -1;
 	}
-
-	lua_getglobal(L, "files");
-	add_files_table(L, lua_gettop(L), &base_files);
-	lua_pop(L, 1);
-	lua_getglobal(L, "commands");
-	add_commands_table(L, lua_gettop(L), &base_cmds);
-	lua_pop(L, 1);
 
 	lua_getglobal(L, "rices");
 	if (lua_istable(L, lua_gettop(L))) {
@@ -580,8 +572,6 @@ load_config(void)
 				r = &fresh[nfresh++];
 				memset(r, 0, sizeof(*r));
 				r->name = name;
-				strlist_append(&r->files, &base_files);
-				strlist_append(&r->commands, &base_cmds);
 				lua_getfield(L, vt, "files");
 				add_files_table(L, lua_gettop(L), &r->files);
 				lua_pop(L, 1);
@@ -596,8 +586,6 @@ load_config(void)
 	}
 	lua_pop(L, 1); /* rices */
 	lua_close(L);
-	strlist_free(&base_files);
-	strlist_free(&base_cmds);
 
 	if (nfresh > 1)
 		qsort(fresh, nfresh, sizeof(*fresh), rice_cmp);
@@ -618,8 +606,6 @@ fail:
 		}
 		free(fresh);
 	}
-	strlist_free(&base_files);
-	strlist_free(&base_cmds);
 	return -1;
 }
 
