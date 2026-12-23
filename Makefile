@@ -69,7 +69,7 @@ clean:
 dist: clean
 	mkdir -p loom-$(VERSION)
 	mkdir -p loom-$(VERSION)/src
-	cp -R LICENSE* Makefile config.lua rices.lua \
+	cp -R LICENSE* Makefile config.lua rice.lua rices.lua \
 		config.mk modules.mk protocols loom.desktop \
 		loom-$(VERSION)
 	cp -R src/loom.c src/client.h src/util.c src/util.h \

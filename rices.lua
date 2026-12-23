@@ -4,6 +4,10 @@
 --   loom-rice save "blue rice"
 --   loom-rice apply "blue rice"
 --
+-- All look-and-feel settings of loom itself live in ~/.config/loom/rice.lua
+-- (colors, borders, titlebar, fonts, menu, animations).  Save that single file
+-- in a rice to switch loom's appearance without touching config.lua.
+--
 -- Each rice lists the files that belong to it.  Relative paths resolve next to
 -- this file, `~/` expands to your home directory.
 --
@@ -16,7 +20,7 @@
 rices = {
 	["blue rice"] = {
 		files = {
-			"~/.config/loom/config.lua",
+			"~/.config/loom/rice.lua",
 			-- "~/.config/gtk-3.0/settings.ini",
 			-- "~/.config/gtk-4.0/gtk.css",
 		},
@@ -25,12 +29,4 @@ rices = {
 			-- "pywal -i ~/walls/blue.png",
 		},
 	},
-
-	-- ["warm rice"] = {
-	-- 	files = {
-	-- 		"~/.config/loom/config.lua",
-	-- 		"~/.config/gtk-3.0/settings.ini",
-	-- 	},
-	-- 	commands = { "swaybg -i ~/walls/warm.png" },
-	-- },
 }
