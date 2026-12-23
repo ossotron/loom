@@ -1,8 +1,8 @@
 /*
- * loom-rice: save, apply and switch between desktop "rices".
+ * rice-snapshots: save, apply and switch between desktop "rices".
  *
- * Configuration lives in ~/.config/loom/rices.lua (or
- * $XDG_CONFIG_HOME/loom/rices.lua, or -c PATH):
+ * Configuration lives in ~/.config/loom/rice-snapshots.lua (or
+ * $XDG_CONFIG_HOME/loom/rice-snapshots.lua, or -c PATH):
  *
  *   rices = {
  *     ["blue rice"] = {
@@ -16,13 +16,13 @@
  *
  * Applying a rice restores the files saved in its snapshot and then runs its
  * commands (useful for wallpaper setters, pywal, etc.).  Snapshots are stored
- * in ~/.local/share/loom/rices/ (or $XDG_DATA_HOME).
+ * in ~/.local/share/loom/rice-snapshots/ (or $XDG_DATA_HOME).
  *
  * Run without arguments for the terminal UI, or use the subcommands:
- *   loom-rice list
- *   loom-rice save <name>
- *   loom-rice apply <name>
- *   loom-rice delete <name>
+ *   rice-snapshots list
+ *   rice-snapshots save <name>
+ *   rice-snapshots apply <name>
+ *   rice-snapshots delete <name>
  */
 #define _XOPEN_SOURCE 700
 
@@ -86,7 +86,7 @@ xmalloc(size_t n)
 	void *p = malloc(n ? n : 1);
 
 	if (!p) {
-		fprintf(stderr, "loom-rice: out of memory\n");
+		fprintf(stderr, "rice-snapshots: out of memory\n");
 		exit(EXIT_FAILURE);
 	}
 	return p;
@@ -98,7 +98,7 @@ xstrdup(const char *s)
 	char *p = strdup(s ? s : "");
 
 	if (!p) {
-		fprintf(stderr, "loom-rice: out of memory\n");
+		fprintf(stderr, "rice-snapshots: out of memory\n");
 		exit(EXIT_FAILURE);
 	}
 	return p;
@@ -112,7 +112,7 @@ strlist_push(StrList *l, const char *s)
 		char **grown = realloc(l->v, cap * sizeof(*grown));
 
 		if (!grown) {
-			fprintf(stderr, "loom-rice: out of memory\n");
+			fprintf(stderr, "rice-snapshots: out of memory\n");
 			exit(EXIT_FAILURE);
 		}
 		l->v = grown;
@@ -137,15 +137,6 @@ strlist_push_unique(StrList *l, const char *s)
 {
 	if (!strlist_has(l, s))
 		strlist_push(l, s);
-}
-
-static void
-strlist_append(StrList *dst, const StrList *src)
-{
-	size_t i;
-
-	for (i = 0; i < src->n; i++)
-		strlist_push_unique(dst, src->v[i]);
 }
 
 static void
@@ -778,7 +769,7 @@ apply_rice(const Rice *r, int *files_out, int *cmds_out)
 		real = realpath(target, NULL);
 		dest = real ? real : xstrdup(target);
 		tmpdest = xmalloc(strlen(dest) + 32);
-		sprintf(tmpdest, "%s.loom-rice-tmp-%ld", dest, (long)getpid());
+		sprintf(tmpdest, "%s.rice-snapshots-tmp-%ld", dest, (long)getpid());
 		{
 			char *parent = path_dirname(dest);
 			int mrc = mkdir_p(parent);
@@ -1062,7 +1053,7 @@ tui_draw(int sel, int top, const char *msg, const char *help)
 
 	printf("\x1b[H");
 	printf("\x1b[1m");
-	snprintf(header, sizeof(header), " Loom rice switcher  (%zu rice%s)  %s",
+	snprintf(header, sizeof(header), " Loom rice snapshots  (%zu rice%s)  %s",
 			g_nrices, g_nrices == 1 ? "" : "s", g_config_path);
 	print_fit(header, cols - 1);
 	printf("\x1b[0m\x1b[K\r\n");
@@ -1259,33 +1250,33 @@ default_config_path(void)
 	char *out;
 
 	if (xdg && *xdg)
-		return path_join(xdg, "loom/rices.lua");
+		return path_join(xdg, "loom/rice-snapshots.lua");
 	if (home && *home) {
-		out = path_join(home, ".config/loom/rices.lua");
+		out = path_join(home, ".config/loom/rice-snapshots.lua");
 		return out;
 	}
-	return xstrdup("rices.lua");
+	return xstrdup("rice-snapshots.lua");
 }
 
 static char *
 default_data_dir(void)
 {
-	const char *env = getenv("LOOM_RICE_DATA");
+	const char *env = getenv("RICE_SNAPSHOTS_DATA");
 	const char *xdg = getenv("XDG_DATA_HOME");
 	const char *home = getenv("HOME");
 
 	if (env && *env)
 		return expand_home(env);
 	if (xdg && *xdg)
-		return path_join(xdg, "loom/rices");
+		return path_join(xdg, "loom/rice-snapshots");
 	if (home && *home) {
 		char *base = path_join(home, ".local/share");
-		char *out = path_join(base, "loom/rices");
+		char *out = path_join(base, "loom/rice-snapshots");
 
 		free(base);
 		return out;
 	}
-	return xstrdup("loom-rices");
+	return xstrdup("rice-snapshots");
 }
 
 static void
@@ -1297,19 +1288,19 @@ setup_paths(const char *cfg_arg)
 	if (cfg_arg && *cfg_arg) {
 		g_config_path = expand_home(cfg_arg);
 	} else {
-		env = getenv("LOOM_RICE_CONFIG");
+		env = getenv("RICE_SNAPSHOTS_CONFIG");
 		if (env && *env)
 			g_config_path = expand_home(env);
 		else
 			g_config_path = default_config_path();
 	}
 	if (!g_config_path) {
-		fprintf(stderr, "loom-rice: HOME is not set\n");
+		fprintf(stderr, "rice-snapshots: HOME is not set\n");
 		exit(EXIT_FAILURE);
 	}
 	expanded = expand_home(g_config_path);
 	free(g_config_path);
-	g_config_path = expanded ? expanded : xstrdup("rices.lua");
+	g_config_path = expanded ? expanded : xstrdup("rice-snapshots.lua");
 	g_config_dir = path_dirname(g_config_path);
 	g_data_dir = default_data_dir();
 }
@@ -1318,7 +1309,7 @@ static void
 usage(FILE *fp)
 {
 	fprintf(fp,
-			"Usage: loom-rice [-c CONFIG] [COMMAND]\n"
+			"Usage: rice-snapshots [-c CONFIG] [COMMAND]\n"
 			"\n"
 			"  (no command)      open the interactive TUI\n"
 			"  list              list configured rices and whether they are saved\n"
@@ -1326,7 +1317,7 @@ usage(FILE *fp)
 			"  apply NAME        restore snapshot NAME and run its commands\n"
 			"  delete NAME       delete the saved snapshot of NAME\n"
 			"\n"
-			"Config defaults to ~/.config/loom/rices.lua (or $LOOM_RICE_CONFIG).\n");
+			"Config defaults to ~/.config/loom/rice-snapshots.lua (or $RICE_SNAPSHOTS_CONFIG).\n");
 }
 
 int
@@ -1346,7 +1337,7 @@ main(int argc, char **argv)
 			i++;
 			continue;
 		}
-		fprintf(stderr, "loom-rice: unknown option %s\n", argv[i]);
+		fprintf(stderr, "rice-snapshots: unknown option %s\n", argv[i]);
 		usage(stderr);
 		return EXIT_FAILURE;
 	}
@@ -1355,13 +1346,13 @@ main(int argc, char **argv)
 		cmd = argv[i++];
 
 	if (load_config() != 0) {
-		fprintf(stderr, "loom-rice: %s\n", g_err);
+		fprintf(stderr, "rice-snapshots: %s\n", g_err);
 		return EXIT_FAILURE;
 	}
 
 	if (!cmd || !strcmp(cmd, "tui")) {
 		if (tui_run() != 0) {
-			fprintf(stderr, "loom-rice: %s\n", g_err);
+			fprintf(stderr, "rice-snapshots: %s\n", g_err);
 			free_config();
 			return EXIT_FAILURE;
 		}
@@ -1390,13 +1381,13 @@ main(int argc, char **argv)
 		int rc = 0;
 
 		if (i >= argc) {
-			fprintf(stderr, "loom-rice: %s needs a rice name\n", cmd);
+			fprintf(stderr, "rice-snapshots: %s needs a rice name\n", cmd);
 			free_config();
 			return EXIT_FAILURE;
 		}
 		r = find_rice(argv[i]);
 		if (!r) {
-			fprintf(stderr, "loom-rice: no rice named \"%s\" in %s\n",
+			fprintf(stderr, "rice-snapshots: no rice named \"%s\" in %s\n",
 					argv[i], g_config_path);
 			free_config();
 			return EXIT_FAILURE;
@@ -1405,7 +1396,7 @@ main(int argc, char **argv)
 			int n = save_rice(r);
 
 			if (n < 0) {
-				fprintf(stderr, "loom-rice: %s\n", g_err);
+				fprintf(stderr, "rice-snapshots: %s\n", g_err);
 				rc = 1;
 			} else {
 				printf("Saved \"%s\" (%d file%s)\n", r->name, n,
@@ -1413,7 +1404,7 @@ main(int argc, char **argv)
 			}
 		} else if (!strcmp(cmd, "delete")) {
 			if (delete_snapshot(r) != 0) {
-				fprintf(stderr, "loom-rice: %s\n", g_err);
+				fprintf(stderr, "rice-snapshots: %s\n", g_err);
 				rc = 1;
 			} else {
 				printf("Deleted snapshot of \"%s\"\n", r->name);
@@ -1422,7 +1413,7 @@ main(int argc, char **argv)
 			int nf = 0, nc = 0;
 
 			if (apply_rice(r, &nf, &nc) != 0) {
-				fprintf(stderr, "loom-rice: %s\n", g_err);
+				fprintf(stderr, "rice-snapshots: %s\n", g_err);
 				rc = 1;
 			} else {
 				printf("Applied \"%s\" (%d file%s, %d command%s)\n",
@@ -1434,7 +1425,7 @@ main(int argc, char **argv)
 		return rc ? EXIT_FAILURE : EXIT_SUCCESS;
 	}
 
-	fprintf(stderr, "loom-rice: unknown command %s\n", cmd);
+	fprintf(stderr, "rice-snapshots: unknown command %s\n", cmd);
 	usage(stderr);
 	free_config();
 	return EXIT_FAILURE;

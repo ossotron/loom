@@ -1,5 +1,5 @@
 *.o
 /eve
 /loom
-/loom-rice
+/rice-snapshots
 *-protocol.h

@@ -1,7 +1,7 @@
 -- Loom rice: оформление и внешний вид loom.
--- Загружается из config.lua через обязательный include("rice.lua").
+-- Загружается из config.lua через обязательный include("customization.lua").
 -- Цвета, рамки, заголовки, шрифты, меню, анимации и прочий внешний вид
--- меняются здесь; для loom-rice сохраняйте именно этот файл.
+-- меняются здесь; для rice-snapshots сохраняйте именно этот файл.
 
 cursortheme = "xcursor-plan9"
 cursorsize = 24
