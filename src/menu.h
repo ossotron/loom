@@ -46,8 +46,11 @@ int menu_is_open(void);
 void menu_open(int x, int y, const struct wlr_box *mon);
 void menu_close(void);
 
-/* Keyboard: returns 1 if the key means something to the menu. */
+/* Keyboard: returns 1 if the key means something to the menu.  Printable
+ * characters are passed separately as UTF-8 via menu_text(), which updates the
+ * filter of the focused panel. */
 int menu_key(xkb_keysym_t sym);
+int menu_text(const char *text);
 /* Whether holding the key should repeat it (cursor movement). */
 int menu_key_repeats(xkb_keysym_t sym);
 /* Pointer, in layout coordinates. */

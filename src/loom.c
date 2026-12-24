@@ -3006,8 +3006,16 @@ menukeypress(KeyboardGroup *group, struct wlr_keyboard_key_event *event,
 	for (i = 0; i < nsyms && !known; i++)
 		known = menu_key(syms[i]);
 	if (!known && menu_is_open()) {
-		/* layout-independent, like the key bindings: h/j/k/l keep working in
-		 * a Cyrillic layout */
+		/* Printable text goes to the menu filter in the active layout. */
+		char text[32];
+		uint32_t keycode = event->keycode + 8;
+		struct xkb_state *st = group->wlr_group->keyboard.xkb_state;
+
+		if (xkb_state_key_get_utf8(st, keycode, text, sizeof(text)) > 0)
+			known = menu_text(text);
+	}
+	if (!known && menu_is_open()) {
+		/* layout-independent fallback for special keys in other layouts */
 		struct xkb_state *st = group->wlr_group->keyboard.xkb_state;
 		struct xkb_keymap *km = group->wlr_group->keyboard.keymap;
 		uint32_t keycode = event->keycode + 8;

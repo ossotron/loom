@@ -58,11 +58,17 @@ struct Menu {
 	char *title;
 	int n, width, urgent;
 	int max_rows;     /* non-zero: cap this panel's height to N rows */
+	int is_view;      /* shallow filter view: items belong to another Menu */
 };
 
 /* an open panel; `focus` below is the one the selection currently lives in */
+#define QUERY_MAX 64
+
 typedef struct {
-	Menu *menu;
+	Menu *menu;              /* menu currently shown (source or filter view) */
+	Menu *source;            /* configured menu this panel belongs to */
+	Menu *view;              /* generated filtered view, or NULL */
+	char query[QUERY_MAX];   /* filter text, empty = show everything */
 	int sel, scroll;
 	int x, y, w, h;          /* layout coordinates */
 	struct wlr_scene_tree *tree;
@@ -431,6 +437,12 @@ free_menu(Menu *m)
 
 	if (!m)
 		return;
+	if (m->is_view) {
+		free(m->items);
+		free(m->title);
+		free(m);
+		return;
+	}
 	for (i = 0; i < m->n; i++) {
 		free(m->items[i].name);
 		free(m->items[i].cmd);
@@ -439,6 +451,64 @@ free_menu(Menu *m)
 	free(m->items);
 	free(m->title);
 	free(m);
+}
+
+/* Case-insensitive substring match (ASCII case folding; UTF-8 bytes pass
+ * through unchanged, so exact non-ASCII names still match). */
+static int
+contains_ci(const char *hay, const char *needle)
+{
+	const unsigned char *h, *n, *start;
+
+	if (!needle || !*needle)
+		return 1;
+	for (start = (const unsigned char *)hay; *start; start++) {
+		h = start;
+		n = (const unsigned char *)needle;
+		while (*h && *n && tolower(*h) == tolower(*n)) {
+			h++;
+			n++;
+		}
+		if (!*n)
+			return 1;
+	}
+	return 0;
+}
+
+/* Build a shallow filtered menu sharing item strings/submenus with src. */
+static Menu *
+build_filtered_menu(const Menu *src, const char *query)
+{
+	Menu *m = ecalloc(1, sizeof(*m));
+	size_t tlen = strlen(src->title) + strlen(query) + 8;
+	int i, count = 0;
+
+	m->is_view = 1;
+	m->urgent = src->urgent;
+	m->max_rows = src->max_rows;
+	m->title = malloc(tlen);
+	if (!m->title)
+		die("menu: out of memory");
+	snprintf(m->title, tlen, "%s  /  %s", src->title, query);
+
+	for (i = 0; i < src->n; i++) {
+		Item *it = &src->items[i];
+
+		if (!it->separator && it->name && contains_ci(it->name, query))
+			count++;
+	}
+	m->items = ecalloc(count ? (size_t)count : 1, sizeof(*m->items));
+	for (i = 0; i < src->n; i++) {
+		Item *it = &src->items[i];
+
+		if (!it->separator && it->name && contains_ci(it->name, query))
+			m->items[m->n++] = *it; /* shallow copy on purpose */
+	}
+	if (!m->n) {
+		m->items[0].name = "(no matches)";
+		m->n = 1;
+	}
+	return m;
 }
 
 /* ------------------------------------------------------------------ */
@@ -603,7 +673,13 @@ open_sub(int level, int select_first)
 	if (level + 1 >= MAX_DEPTH || p->sel < 0 || !p->menu->items[p->sel].sub)
 		return;
 	c = &panels[level + 1];
-	c->menu = p->menu->items[p->sel].sub;
+	if (c->view) {
+		free_menu(c->view);
+		c->view = NULL;
+	}
+	c->query[0] = '\0';
+	c->source = p->menu->items[p->sel].sub;
+	c->menu = c->source;
 	c->scroll = 0;
 	c->sel = select_first ? step_item(c->menu, -1, 1) : -1;
 	depth = level + 2;
@@ -836,6 +912,43 @@ invalidate(void)
 		panels[i].drawn.valid = 0;
 }
 
+/* Rebuild the focused panel's view from its query and update geometry. */
+static void
+panel_refilter(int level)
+{
+	Panel *p = &panels[level];
+
+	if (p->view) {
+		free_menu(p->view);
+		p->view = NULL;
+	}
+	p->menu = p->source;
+	if (p->query[0]) {
+		p->view = build_filtered_menu(p->source, p->query);
+		measure_menu(p->view);
+		p->menu = p->view;
+	}
+	p->drawn.valid = 0;
+	p->sel = step_item(p->menu, -1, 1);
+	p->scroll = 0;
+	depth = level + 1;
+	place_panel(level);
+	scroll_to_sel(p);
+	redraw();
+}
+
+static void
+panel_backspace(Panel *p)
+{
+	size_t len = strlen(p->query);
+
+	while (len > 0 && ((unsigned char)p->query[len - 1] & 0xc0) == 0x80)
+		len--;
+	if (len > 0)
+		len--;
+	p->query[len] = '\0';
+}
+
 /* ------------------------------------------------------------------ */
 /* actions                                                             */
 /* ------------------------------------------------------------------ */
@@ -851,6 +964,7 @@ teardown(void)
 	for (i = 0; i < MAX_DEPTH; i++) {
 		if (panels[i].tree)
 			wlr_scene_node_destroy(&panels[i].tree->node);
+		free_menu(panels[i].view);
 		memset(&panels[i], 0, sizeof(panels[i]));
 	}
 	free_menu(root);
@@ -927,8 +1041,7 @@ menu_key_repeats(xkb_keysym_t sym)
 	case XKB_KEY_Down:
 	case XKB_KEY_Tab:
 	case XKB_KEY_ISO_Left_Tab:
-	case XKB_KEY_j:
-	case XKB_KEY_k:
+	case XKB_KEY_BackSpace:
 		return 1;
 	}
 	return 0;
@@ -946,19 +1059,16 @@ menu_key(xkb_keysym_t sym)
 
 	switch (xkb_keysym_to_lower(sym)) {
 	case XKB_KEY_Up:
-	case XKB_KEY_k:
 	case XKB_KEY_ISO_Left_Tab:
 		p->sel = step_item(p->menu, p->sel, -1);
 		depth = focus + 1;
 		break;
 	case XKB_KEY_Down:
-	case XKB_KEY_j:
 	case XKB_KEY_Tab:
 		p->sel = step_item(p->menu, p->sel, 1);
 		depth = focus + 1;
 		break;
 	case XKB_KEY_Right:
-	case XKB_KEY_l:
 		if (p->sel >= 0 && p->menu->items[p->sel].sub)
 			activate();
 		break;
@@ -967,12 +1077,24 @@ menu_key(xkb_keysym_t sym)
 		activate();
 		break;
 	case XKB_KEY_Left:
-	case XKB_KEY_h:
+		if (focus > 0)
+			depth = focus--;
+		break;
 	case XKB_KEY_BackSpace:
+		if (p->query[0]) {
+			panel_backspace(p);
+			panel_refilter(focus);
+			return 1;
+		}
 		if (focus > 0)
 			depth = focus--;
 		break;
 	case XKB_KEY_Escape:
+		if (p->query[0]) {
+			p->query[0] = '\0';
+			panel_refilter(focus);
+			return 1;
+		}
 		if (depth > focus + 1)
 			depth = focus + 1;
 		else if (focus > 0)
@@ -987,6 +1109,30 @@ menu_key(xkb_keysym_t sym)
 		return 1;
 	scroll_to_sel(&panels[focus]);
 	redraw();
+	return 1;
+}
+
+/* Insert printable UTF-8 text (from the keyboard layout) into the filter. */
+int
+menu_text(const char *text)
+{
+	Panel *p;
+	size_t cur, len;
+	const unsigned char *s;
+
+	if (!is_open || !text || !*text)
+		return 0;
+	for (s = (const unsigned char *)text; *s; s++)
+		if (*s < 0x20 || *s == 0x7f)
+			return 0;
+	p = &panels[focus];
+	len = strlen(text);
+	cur = strlen(p->query);
+	if (cur + len >= sizeof(p->query))
+		return 1; /* consume the key, buffer is full */
+	memcpy(p->query + cur, text, len + 1);
+	pending_level = -1;
+	panel_refilter(focus);
 	return 1;
 }
 
@@ -1263,7 +1409,10 @@ menu_open(int x, int y, const struct wlr_box *mbox)
 	root = build_menu(S.root, S.title, 0);
 	measure_menu(root);
 
+	panels[0].source = root;
 	panels[0].menu = root;
+	panels[0].view = NULL;
+	panels[0].query[0] = '\0';
 	panels[0].sel = -1;
 	depth = 1;
 	focus = 0;
