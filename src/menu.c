@@ -985,6 +985,34 @@ menu_close(void)
 		host->closed();
 }
 
+/* Single-quote a string for /bin/sh. */
+static char *
+shell_quote(const char *s)
+{
+	const char *p;
+	char *out, *q;
+	size_t len = 2;
+
+	for (p = s; *p; p++)
+		len += (*p == '\'') ? 4 : 1;
+	out = malloc(len + 1);
+	if (!out)
+		die("menu: out of memory");
+	q = out;
+	*q++ = '\'';
+	for (p = s; *p; p++) {
+		if (*p == '\'') {
+			memcpy(q, "'\\''", 4);
+			q += 4;
+		} else {
+			*q++ = *p;
+		}
+	}
+	*q++ = '\'';
+	*q = '\0';
+	return out;
+}
+
 static void
 launch_item(const Item *it)
 {
@@ -992,11 +1020,17 @@ launch_item(const Item *it)
 	size_t len;
 
 	if (it->terminal) {
-		len = strlen(S.terminal) + strlen(it->cmd) + 5;
+		char *quoted = shell_quote(it->cmd);
+
+		/* terminal -e sh -c '<cmd>': the command may contain spaces,
+		 * metacharacters, redirections or ~.  Foot takes everything after
+		 * -e as argv, so the shell string has to survive its own quoting. */
+		len = strlen(S.terminal) + strlen(quoted) + 16;
 		cmd = malloc(len);
 		if (!cmd)
 			die("menu: out of memory");
-		snprintf(cmd, len, "%s -e %s", S.terminal, it->cmd);
+		snprintf(cmd, len, "%s -e /bin/sh -c %s", S.terminal, quoted);
+		free(quoted);
 	} else {
 		cmd = xstrdup(it->cmd);
 	}
