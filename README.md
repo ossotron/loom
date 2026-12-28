@@ -128,6 +128,6 @@ Snapshots are stored in `${XDG_DATA_HOME:-$HOME/.local/share}/loom/rice-snapshot
 
 ## License and credits
 
-Loom is based on Eve by wh1tepearl and umix11. Eve builds on code from dwl, dwm, sway and tinywl. Thanks to the original authors and contributors.
+Loom is based on Eve by [@ohto121](https://github.com/ohto121). Thanks for creating Eve.
 
 Distributed under GPL-3.0-or-later. See [LICENSE](LICENSE) and the accompanying upstream license files for the original copyright notices and license terms.
