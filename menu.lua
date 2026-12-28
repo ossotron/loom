@@ -1,15 +1,24 @@
--- Loom menu: appearance and entries (Win+R / right-click the background).
+-- Loom menu: the central application launcher and window-action menu.
 -- Loaded by config.lua through the required include("menu.lua").
+-- Hold RMB on empty canvas, move to an entry, then release to activate it.
+-- Super+R opens the menu for left-click selection or keyboard navigation.
+-- Type to filter entries (including the generated All apps submenu).
+--
+-- Edit menu.items below to customize the entries; their order is the display order.
+-- Supported item types, with examples (uncomment or copy into menu.items):
+--   { name = "Browser", cmd = "firefox" },             -- launch a shell command
+--   { name = "Monitor", cmd = "htop", terminal = true }, -- run in menu.terminal
+--   { name = "Tools", items = {                        -- nested submenu
+--       { name = "Editor", cmd = "micro", terminal = true },
+--   } },
+--   { separator = true },                             -- visual separator
+--   { name = "All apps", apps = true },                -- generated XDG app list
+--   { name = "Kill window", kill = true },             -- select a window to close
+--
+-- Set menu.terminal to your preferred terminal emulator (supports -e).
+-- To change the Terminal launcher, also change its cmd value below.
+-- Colors, font, sizing, hover delay and app-list height are configurable here.
 
--- Menu ---------------------------------------------------------------------
--- The menu is the only way to launch programs and close windows.
--- Open with Win+R or by right-clicking an empty area.
---   application:  { name = "...", cmd = "..." }
---   in terminal:  { name = "...", cmd = "...", terminal = true }
---   submenu:      { name = "...", items = { ... } }
---   separator:    { separator = true }
---   close window: { name = "...", kill = true } -- click a window to close it
---   all applications: { name = "...", apps = true } -- XDG .desktop, scroll with the mouse wheel
 menu = {
 	font        = "monospace:pixelsize=16:antialias=false",
 	terminal    = "foot",
@@ -28,28 +37,8 @@ menu = {
 	},
 
 	items = {
+		{ name = "Terminal", cmd = "foot" },
 		{ name = "All apps", apps = true },
-		{ separator = true },
-		{ name = "Firefox",  cmd = "firefox" },
-		{ name = "Терминал", cmd = "foot" },
-		{ name = "Файлы",    cmd = "thunar" },
-		{ separator = true },
-		{ name = "Закрыть окно", kill = true },
-		{ name = "Интернет", items = {
-			{ name = "Chromium", cmd = "chromium" },
-			{ name = "Telegram", cmd = "telegram-desktop" },
-		}},
-		{ name = "Мультимедиа", items = {
-			{ name = "mpv",  cmd = "mpv --player-operation-mode=pseudo-gui" },
-			{ name = "GIMP", cmd = "gimp" },
-			{ name = "OBS",  cmd = "obs" },
-		}},
-		{ name = "Система", items = {
-			{ name = "htop", cmd = "htop", terminal = true },
-			{ name = "Питание", items = {
-				{ name = "Перезагрузить", cmd = "sudo shutdown -r", terminal = true },
-				{ name = "Выключить",     cmd = "sudo shutdown -p", terminal = true },
-			}},
-		}},
+		{ name = "Kill window", kill = true },
 	},
 }
