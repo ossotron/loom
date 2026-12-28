@@ -85,19 +85,34 @@ Each named rice defines the actual configuration files it owns. Saving copies th
 
 ### Set up two rices
 
-Edit `${XDG_CONFIG_HOME:-$HOME/.config}/loom/rice-snapshots.lua`. For instance, if both styles use the same Loom and terminal files:
+Edit `${XDG_CONFIG_HOME:-$HOME/.config}/loom/rice-snapshots.lua`. Define a separate `files` and `commands` table for each named rice, just like in the default configuration:
 
 ```lua
-local files = {
-    "~/.config/loom/customization.lua",
-    "~/.config/loom/menu.lua",
-    "~/.config/foot/foot.ini",
-    "~/.config/gtk-3.0/settings.ini",
-}
-
 rices = {
-    ["midnight"] = { files = files, commands = {} },
-    ["paper"] = { files = files, commands = {} },
+    ["midnight"] = {
+        files = {
+            "~/.config/loom/customization.lua",
+            "~/.config/loom/menu.lua",
+            -- "~/.config/foot/foot.ini",
+            -- "~/.config/gtk-3.0/settings.ini",
+            -- "~/.config/gtk-4.0/gtk.css",
+        },
+        commands = {
+            -- "swaybg -i ~/walls/midnight.png",
+        },
+    },
+    ["paper"] = {
+        files = {
+            "~/.config/loom/customization.lua",
+            "~/.config/loom/menu.lua",
+            -- "~/.config/foot/foot.ini",
+            -- "~/.config/gtk-3.0/settings.ini",
+            -- "~/.config/gtk-4.0/gtk.css",
+        },
+        commands = {
+            -- "swaybg -i ~/walls/paper.png",
+        },
+    },
 }
 ```
 
