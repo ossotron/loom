@@ -1,23 +1,23 @@
--- Loom menu: внешний вид и содержимое меню (Win+R / правая кнопка по фону).
--- Загружается из config.lua через обязательный include("menu.lua").
+-- Loom menu: appearance and entries (Win+R / right-click the background).
+-- Loaded by config.lua through the required include("menu.lua").
 
--- меню ---------------------------------------------------------------------
--- Единственный способ запускать программы и закрывать окна.
--- Открывается по Win+R или правой кнопкой по пустому месту.
---   программа:   { name = "...", cmd = "..." }
---   в терминале: { name = "...", cmd = "...", terminal = true }
---   подменю:     { name = "...", items = { ... } }
---   разделитель: { separator = true }
---   закрыть окно: { name = "...", kill = true } -- клик по окну закрывает его
---   все приложения: { name = "...", apps = true } -- XDG .desktop, прокрутка колесом
+-- Menu ---------------------------------------------------------------------
+-- The menu is the only way to launch programs and close windows.
+-- Open with Win+R or by right-clicking an empty area.
+--   application:  { name = "...", cmd = "..." }
+--   in terminal:  { name = "...", cmd = "...", terminal = true }
+--   submenu:      { name = "...", items = { ... } }
+--   separator:    { separator = true }
+--   close window: { name = "...", kill = true } -- click a window to close it
+--   all applications: { name = "...", apps = true } -- XDG .desktop, scroll with the mouse wheel
 menu = {
 	font        = "monospace:pixelsize=16:antialias=false",
 	terminal    = "foot",
 	title       = "menu",
 	width       = 220,
 	row_height  = 30,
-	hover_delay = 200,             -- мс до открытия подменю; 0 = сразу
-	apps_max    = 6,               -- видимых строк в подменю "все приложения"
+	hover_delay = 200,             -- ms before a submenu opens; 0 = immediately
+	apps_max    = 6,               -- visible rows in the all-applications submenu
 
 	colors = {
 		background          = "#151515",

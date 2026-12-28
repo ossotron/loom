@@ -1,40 +1,40 @@
--- eve: конфигурация. Перечитывается при сохранении файла, по SIGHUP
--- или по MODKEY+Shift+r. Не указанные здесь значения берутся по умолчанию.
--- Цвета: "#RRGGBB", "#RRGGBBAA", таблица {r, g, b, a} (0..1) или 0xRRGGBBAA.
--- Конфиг можно разбить на файлы (пути относительно текущего файла):
---   include("config.d/keys.lua") -- один файл
---   include_dir("config.d")      -- все *.lua из каталога по алфавиту
+-- eve: configuration. Reloaded when the file is saved, on SIGHUP
+-- or with MODKEY+Shift+r. Settings not listed here use their defaults.
+-- Colors: "#RRGGBB", "#RRGGBBAA", a {r, g, b, a} table (0..1), or 0xRRGGBBAA.
+-- The config can be split into files (paths are relative to the current file):
+--   include("config.d/keys.lua") -- one file
+--   include_dir("config.d")      -- all *.lua files in the directory in alphabetical order
 
--- Оформление (цвета, рамки, шрифты, меню, анимации) вынесено в customization.lua.
--- Эти include обязательны: без customization.lua и menu.lua конфигурация не загрузится.
+-- Appearance (colors, borders, fonts, menu, animations) lives in customization.lua.
+-- These includes are required: both customization.lua and menu.lua must exist.
 include("customization.lua")
 include("menu.lua")
 
--- общее --------------------------------------------------------------------
-sloppyfocus = true                 -- фокус следует за мышью
+-- General ------------------------------------------------------------------
+sloppyfocus = true                 -- focus follows the mouse
 tabletmaptosurface = true
 bypass_surface_visibility = false
 tablet_area = { 0.4, 0.4, 0.4, 0.4 }
 TAGCOUNT = 9
 CENTER_NEW_WINDOWS = false
-SNAP_GAP = 2                       -- зазор между окнами, прилипшими друг к другу
+SNAP_GAP = 2                       -- gap between snapped windows
 log_level = "error"
 
--- автозапуск: каждая команда выполняется один раз при входе в сессию,
--- после того как сокет Wayland готов. Команды идут через /bin/sh -c.
+-- Autostart: each command runs once when entering the session,
+-- after the Wayland socket is ready. Commands run through /bin/sh -c.
 -- autostart = {
 --     "foot",
 --     "min",
 -- }
 autostart = {}
 
--- монитор ------------------------------------------------------------------
+-- Monitor ------------------------------------------------------------------
 monrules = {
 	{
 		name = "eDP-1",
 		scale = 1,
 		transform = "normal",
-		x = -1, y = -1,            -- -1 = автоматически
+		x = -1, y = -1,            -- -1 = automatic
 		resx = 1920, resy = 1080,
 		rate = 144.0,
 		mode = -1,
@@ -42,7 +42,7 @@ monrules = {
 	},
 }
 
--- клавиатура ---------------------------------------------------------------
+-- Keyboard -----------------------------------------------------------------
 xkb_rules = {
 	layout = "us, ru, ua",
 	options = "grp:alt_shift_toggle",
@@ -50,7 +50,7 @@ xkb_rules = {
 repeat_rate = 40
 repeat_delay = 250
 
--- тачпад -------------------------------------------------------------------
+-- Touchpad -----------------------------------------------------------------
 tap_to_click = true
 tap_and_drag = true
 drag_lock = true
@@ -65,7 +65,7 @@ accel_profile = "adaptive"
 accel_speed = 0.0
 button_map = "lrm"
 
--- клавиши ------------------------------------------------------------------
+-- Key bindings -------------------------------------------------------------
 MODKEY = "logo"
 
 keys = {
@@ -91,7 +91,7 @@ keys = {
 	{ mod = "", key = "XF86MonBrightnessUp",   action = "run", arg = { sh = "brightnessctl set 5%+" } },
 	{ mod = "", key = "XF86MonBrightnessDown", action = "run", arg = { sh = "brightnessctl set 5%-" } },
 
-	-- канвас и зум
+	-- Canvas and zoom
 	{ mod = MODKEY, key = "Home", action = "homecanvas" },
 	{ mod = MODKEY, key = "z", action = "zoomoverview" },
 	{ mod = MODKEY .. "+shift", key = "z", action = "teleportcanvas" },
@@ -104,19 +104,19 @@ keys = {
 	{ mod = MODKEY, key = "minus", action = "zoom", arg = { f = -0.1 } },
 	{ mod = "alt", key = "R", action = "zoomreset" },
 
-	-- теги
+	-- Tags
 	{ mod = MODKEY, key = "grave", action = "view", arg = { ui = 0 } },
 	{ mod = MODKEY, key = "0", action = "view", arg = { ui = ~0 } },
 	{ mod = MODKEY .. "+shift", key = "parenright", action = "tag", arg = { ui = ~0 } },
 
-	-- сессия
+	-- Session
 	{ mod = MODKEY .. "+shift", key = "r", action = "reloadconfig" },
 	{ mod = MODKEY .. "+shift", key = "e", action = "quit" },
 	{ mod = "ctrl+alt", key = "Terminate_Server", action = "quit" },
 }
 
--- MOD+N показывает тег, MOD+Ctrl+N переключает его показ,
--- MOD+Shift+N переносит окно, MOD+Ctrl+Shift+N добавляет/снимает тег у окна.
+-- MOD+N switches to a tag; MOD+Ctrl+N toggles its visibility,
+-- MOD+Shift+N moves the window; MOD+Ctrl+Shift+N toggles that tag on the window.
 local function tagkeys(key, skey, tag)
 	local bit = 1 << tag
 	keys[#keys + 1] = { mod = MODKEY, key = key, action = "view", arg = { ui = bit } }
@@ -135,26 +135,26 @@ tagkeys("7", "ampersand", 6)
 tagkeys("8", "asterisk", 7)
 tagkeys("9", "parenleft", 8)
 
--- Ctrl-Alt-F1..F12 переключают VT
+-- Ctrl-Alt-F1..F12 switch virtual terminals.
 for n = 1, 12 do
 	keys[#keys + 1] = { mod = "ctrl+alt", key = "XF86Switch_VT_" .. n, action = "chvt", arg = { ui = n } }
 end
 
--- мышь ---------------------------------------------------------------------
+-- Mouse --------------------------------------------------------------------
 buttons = {
-	-- меню: правая кнопка по пустому месту
+	-- Menu: right-click an empty area.
 	{ click = "root", mod = 0, button = "BTN_RIGHT", action = "menu" },
 
-	-- окно: перенос и изменение размера (с любой стороны/угла)
+	-- Window: move or resize from any edge or corner.
 	{ click = "client", mod = MODKEY, button = "BTN_LEFT", action = "moveresize", arg = { ui = "CurMove" } },
 	{ click = "client", mod = MODKEY, button = "BTN_RIGHT", action = "moveresize", arg = { ui = "CurResize" } },
 
-	-- канвас: тянуть
+	-- Canvas: drag to pan.
 	{ click = "root", mod = 0, button = "BTN_LEFT", action = "movecanvasmouse", arg = { f = 2 } },
 	{ click = "root", mod = MODKEY .. "+shift", button = "BTN_LEFT", action = "movecanvasmouse", arg = { f = 2 } },
 	{ click = "client", mod = MODKEY .. "+shift", button = "BTN_LEFT", action = "movecanvasmouse", arg = { f = 2 } },
 
-	-- зум колесом
+	-- Scroll-wheel zoom.
 	{ click = "client", mod = MODKEY, button = "SCROLL_UP", action = "zoom", arg = { f = 0.25 } },
 	{ click = "client", mod = MODKEY, button = "SCROLL_DOWN", action = "zoom", arg = { f = -0.25 } },
 	{ click = "root", mod = MODKEY, button = "SCROLL_UP", action = "zoom", arg = { f = 0.25 } },

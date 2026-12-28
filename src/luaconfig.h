@@ -97,6 +97,7 @@ struct MenuCfg {
 };
 
 enum { MenuTbFocused, MenuTbUnfocused, MenuTbUrgent };
+enum { TitlebarFull, TitlebarTab };
 
 typedef struct {
 	MenuCfg *root;      /* NULL: no menu configured */
@@ -191,6 +192,7 @@ typedef struct {
 	float unfocused_outer_border_color[4];
 
 	/* titlebar */
+	int titlebar_style;                /* TitlebarFull or TitlebarTab */
 	unsigned int titlebar_height;       /* 0 = no titlebars */
 	unsigned int titlebar_padding;      /* px between the left edge and the title */
 	char *titlebar_font;                /* fontconfig name, e.g. "monospace:size=10" */

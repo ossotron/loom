@@ -1453,6 +1453,7 @@ config_defaults(Config *c)
 	set_color(c->urgent_outer_border_color, 0x0a0100ff);
 	set_color(c->unfocused_outer_border_color, 0x1e1c1c00);
 
+	c->titlebar_style = TitlebarFull;
 	c->titlebar_height = 24;
 	c->titlebar_padding = 8;
 	c->titlebar_font = "monospace:size=10";
@@ -1639,6 +1640,15 @@ load_all(Config *c, lua_State *L)
 	{
 		int v = global_int(L, "titlebar_height", (int)c->titlebar_height);
 		char *font;
+		const char *style;
+
+		lua_getglobal(L, "titlebar_style");
+		style = lua_tostring(L, -1);
+		if (style && !strcmp(style, "tab"))
+			c->titlebar_style = TitlebarTab;
+		else if (style && strcmp(style, "full"))
+			wlr_log(WLR_ERROR, "config: unknown titlebar_style %s (using full)", style);
+		lua_pop(L, 1);
 
 		c->titlebar_height = v > 0 ? (unsigned int)v : 0;
 		v = global_int(L, "titlebar_padding", (int)c->titlebar_padding);

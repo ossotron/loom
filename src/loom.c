@@ -152,6 +152,8 @@ typedef struct {
   unsigned int obw;  // outer border width
   unsigned int th;   // titlebar height (0 = no titlebar)
   struct wlr_scene_rect *title_bg;      /* titlebar background */
+  struct wlr_scene_rect *title_tab_border[3][3]; /* outer/middle/inner; top/left/right */
+  int title_tab_world, title_tab_px, title_tab_h, title_tab_pad;
   struct wlr_scene_buffer *title_text;  /* titlebar title text */
   int title_state;                      /* TitleUnfocused/Focused/Urgent */
   int title_dirty;                      /* title text has to be redrawn */
@@ -494,6 +496,8 @@ static void titlebar_create(Client *c);
 static void titlebar_set_state(Client *c, int state);
 static void titlebar_update_text(Client *c);
 static void titlebar_layout(Client *c, double s, int bw_pos);
+static int titlebar_is_tab(const Client *c);
+static int titlebar_tab_hit(const Client *c, double x, double y);
 static void zoom_frame(Monitor *m);
 static void popup_zoom_commit(struct wl_listener *listener, void *data);
 static void popup_zoom_destroy(struct wl_listener *listener, void *data);
@@ -1301,6 +1305,14 @@ buttonpress(struct wl_listener *listener, void *data)
 					menu_set_hold(event->button);
 				return;
 			}
+		}
+		if (!CLEANMASK(mods) && event->button == BTN_LEFT && c
+				&& !seat->drag && !active_constraint
+				&& !seat->pointer_state.button_count
+				&& !wlr_seat_pointer_has_grab(seat)
+				&& titlebar_tab_hit(c, cursor->x, cursor->y)) {
+			moveresize(&(Arg){.ui = CurMove});
+			return;
 		}
 		break;
 	case WL_POINTER_BUTTON_STATE_RELEASED:
@@ -3555,7 +3567,8 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 	 * desktop keeps the focus on the last window until another one is entered. */
 
 	/* zoom */
-	if (c && !surface && c->mon && fabs(c->mon->zoom_scale - 1.0) >= 1e-9)
+	if (c && !surface && c->mon && fabs(c->mon->zoom_scale - 1.0) >= 1e-9
+			&& !titlebar_tab_hit(c, cursor->x, cursor->y))
 		surface = client_surface(c);
 	/* zoom end */
 
@@ -5071,6 +5084,8 @@ unmapnotify(struct wl_listener *listener, void *data)
 	c->rs_active = 0;
 
 	c->title_bg = NULL;
+	c->title_tab_px = c->title_tab_h = c->title_tab_world = 0;
+	memset(c->title_tab_border, 0, sizeof(c->title_tab_border));
 	c->title_text = NULL;
 	c->title_right = NULL;
 	wlr_scene_node_destroy(&c->scene->node);
@@ -5292,6 +5307,9 @@ xytonode(double x, double y, struct wlr_surface **psurface,
 			l = (LayerSurface *)c;
 			c = NULL;
 		}
+		/* A tab is compositor decoration, not a surface behind it. */
+		if (c && !surface && titlebar_tab_hit(c, x, y))
+			break;
 	}
 
 	/* zoom */
@@ -5819,9 +5837,9 @@ typedef struct {
 	Monitor *mon;
 	uint32_t tags;
 	double wx, wy, ww, wh; /* world geometry, includes border */
-	int gbw, gth;          /* border width, titlebar height */
+	int gbw, gth, gtab;    /* border width, titlebar height, optional tab width */
 	struct wlr_scene_tree *tree;
-	struct wlr_scene_rect *bg;
+	struct wlr_scene_rect *bg, *tab;
 	struct wlr_scene_buffer *buf;
 	float col[4]; /* frame color, premultiplied; scaled by the fade */
 	uint64_t start_ms;
@@ -5895,6 +5913,7 @@ start_close_animation(Client *c)
 	g->wh = c->geom.height;
 	g->gbw = (int)c->bw;
 	g->gth = (int)c->th;
+	g->gtab = titlebar_is_tab(c) ? c->title_tab_world : 0;
 	g->start_ms = eve_monotonic_ms();
 
 	/* Not inside layers[]: xytonode() only hit-tests those, so the ghost
@@ -5905,6 +5924,8 @@ start_close_animation(Client *c)
 	col = c->outer_border[0]->color;
 	memcpy(g->col, col, sizeof(g->col));
 	g->bg = wlr_scene_rect_create(g->tree, 1, 1, g->col);
+	if (g->gtab)
+		g->tab = wlr_scene_rect_create(g->tree, 1, 1, g->col);
 	g->buf = wlr_scene_buffer_create(g->tree, c->last_buf); /* takes its own lock */
 	wl_list_insert(&ghosts, &g->link);
 	wlr_output_schedule_frame(m->wlr_output);
@@ -5949,8 +5970,17 @@ ghosts_frame(Monitor *m, uint64_t now)
 				(g->tags & m->tagset[m->seltags]) != 0);
 		wlr_scene_node_set_position(&g->tree->node,
 				(int)llround(cx - w / 2.0), (int)llround(cy - h / 2.0));
-		wlr_scene_rect_set_size(g->bg,
-				MAX(1, (int)llround(w)), MAX(1, (int)llround(h)));
+		{
+			int top = g->tab ? (int)llround(g->gth * s * k) : 0;
+			wlr_scene_node_set_position(&g->bg->node, 0, top);
+			wlr_scene_rect_set_size(g->bg,
+					MAX(1, (int)llround(w)), MAX(1, (int)llround(h) - top));
+			if (g->tab) {
+				wlr_scene_node_set_enabled(&g->tab->node, top > 0);
+				wlr_scene_rect_set_size(g->tab,
+						MAX(1, (int)llround(g->gtab * s * k)), MAX(1, top));
+			}
+		}
 		/* fade out together with the shrink */
 		{
 			double fd = 1.0 - e * config.closefade;
@@ -5959,6 +5989,7 @@ ghosts_frame(Monitor *m, uint64_t now)
 			for (i = 0; i < 4; i++)
 				fc[i] = g->col[i] * fade;
 			wlr_scene_rect_set_color(g->bg, fc);
+			if (g->tab) wlr_scene_rect_set_color(g->tab, fc);
 			wlr_scene_buffer_set_opacity(g->buf, fade);
 		}
 		wlr_scene_node_set_position(&g->buf->node,
@@ -6714,10 +6745,22 @@ client_set_state(Client *c, int state)
 static void
 titlebar_create(Client *c)
 {
+	int layer, side;
+
+	c->title_tab_world = c->title_tab_px = c->title_tab_h = 0;
 	c->title_state = c->isurgent ? TitleUrgent : TitleUnfocused;
 	c->title_bg = wlr_scene_rect_create(c->scene, 0, 0,
 			titlebar_bg_color(c->title_state));
 	c->title_bg->node.data = c;
+	for (layer = 0; layer < 3; layer++) {
+		for (side = 0; side < 3; side++) {
+			struct wlr_scene_rect *r = wlr_scene_rect_create(c->scene, 0, 0,
+					titlebar_bg_color(c->title_state));
+			c->title_tab_border[layer][side] = r;
+			r->node.data = c;
+			wlr_scene_node_set_enabled(&r->node, false);
+		}
+	}
 	/* no buffer yet: the first layout renders the title */
 	c->title_text = wlr_scene_buffer_create(c->scene, NULL);
 	c->title_text->node.data = c;
@@ -6902,6 +6945,34 @@ titlebar_update_text(Client *c)
 	if (!c->title_text || !c->title_right)
 		return;
 
+	if (titlebar_is_tab(c)) {
+		int inner = MAX(1, (int)c->geom.width-2*(int)c->bw);
+		int cap = MAX(1, MIN(inner, MIN(360, c->geom.width/3*2-2*(int)c->bw)));
+		int pad = MIN((int)titlebar_padding, MAX(0,(cap-1)/2));
+		int height = (int)c->th-(int)c->bw;
+		avail = cap-2*pad;
+		c->title_tab_pad = pad;
+		titlebar_label(c, label, sizeof(label));
+		if (c->title_dirty || !c->title_text->buffer
+				|| c->title_avail_w != avail || strcmp(label,c->title_label)
+				|| c->title_text->buffer->height != height) {
+			px = titlebar_text_render(label, avail, height,
+					titlebar_fg_color(c->title_state), &w, &nat);
+			titlebar_set_pixels(c->title_text, px, w, height);
+			c->title_nat_w = nat;
+			c->title_avail_w = avail;
+			snprintf(c->title_label,sizeof(c->title_label),"%s",label);
+		}
+		if (c->title_right->buffer)
+			wlr_scene_buffer_set_buffer(c->title_right, NULL);
+		c->right_w = 0;
+		c->age_str[0] = '\0';
+		w = c->title_text->buffer ? c->title_text->buffer->width : 0;
+		c->title_tab_world = MIN(cap, MAX(MIN(cap, 16), w+2*pad))+2*(int)c->bw;
+		c->title_dirty = 0;
+		return;
+	}
+
 	avail = (int)c->geom.width - 2 * (int)c->bw - 2 * (int)titlebar_padding;
 	if (!c->th || avail <= 0 || !titlebar_font_ready()) {
 		wlr_scene_buffer_set_buffer(c->title_text, NULL);
@@ -6947,6 +7018,89 @@ titlebar_update_text(Client *c)
 	c->title_dirty = 0;
 }
 
+/* Tab geometry deliberately keeps the existing outer bounding box and
+ * reserves the same world-space titlebar height as the full-width style.
+ * A very thick border/short titlebar falls back to full to keep text legible. */
+static int
+titlebar_is_tab(const Client *c)
+{
+	return config.titlebar_style == TitlebarTab && !c->isfullscreen
+			&& c->th > c->bw;
+}
+
+static int
+titlebar_tab_hit(const Client *c, double x, double y)
+{
+	int sx, sy;
+	return c->title_tab_px > 0 && c->title_tab_h > 0
+			&& wlr_scene_node_coords(&c->scene->node, &sx, &sy)
+			&& x >= sx && x < (double)sx + c->title_tab_px
+			&& y >= sy && y < (double)sy + c->title_tab_h;
+}
+
+static void
+titlebar_hide_tab(Client *c)
+{
+	int i, j;
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++)
+			wlr_scene_node_set_enabled(&c->title_tab_border[i][j]->node, false);
+	c->title_tab_px = c->title_tab_h = c->title_tab_world = 0;
+}
+
+/* Draw the three existing theme rings around just the tab (no bottom edge:
+ * its bottom is the same uninterrupted top border as the window body).
+ * Round cumulative ring widths, so they always meet the client content
+ * exactly, including at a fractional canvas zoom. */
+static void
+titlebar_layout_tab(Client *c, double s, int bw, int th, int gw)
+{
+	int i, j, pad, tw, cw, ch;
+	int edge[4] = {0, (int)llround(c->obw*s),
+		(int)llround((c->obw+c->mbw)*s), bw};
+	const float *colors[3] = { c->outer_border[0]->color,
+		c->middle_border[0]->color, c->inner_border[0]->color };
+	int scaled = (int)llround(c->title_tab_world * s);
+
+	tw = MAX(1, MIN(gw, scaled));
+	cw = MAX(0, tw - 2*bw);
+	ch = MAX(0, th-bw);
+	pad = MIN((int)llround(c->title_tab_pad*s), MAX(0, (cw-1)/2));
+	c->title_tab_px = tw;
+	c->title_tab_h = th;
+
+	wlr_scene_node_set_enabled(&c->title_bg->node, cw > 0 && ch > 0);
+	wlr_scene_rect_set_size(c->title_bg, cw, ch);
+	wlr_scene_node_set_position(&c->title_bg->node, bw, bw);
+	wlr_scene_node_raise_to_top(&c->title_bg->node);
+	wlr_scene_node_set_enabled(&c->title_right->node, false);
+	wlr_scene_node_set_enabled(&c->title_text->node,
+			c->title_text->buffer && cw > 2*pad && ch > 0);
+	if (c->title_text->buffer && cw > 2*pad && ch > 0) {
+		wlr_scene_buffer_set_dest_size(c->title_text,
+				MAX(1, MIN(cw-2*pad, (int)llround(c->title_text->buffer->width*s))), ch);
+		wlr_scene_node_set_position(&c->title_text->node, bw+pad, bw);
+		wlr_scene_node_raise_to_top(&c->title_text->node);
+	}
+
+	for (i = 0; i < 3; i++) {
+		int d = edge[i+1]-edge[i];
+		int top = edge[i], w = MAX(0, tw-2*top), h = MAX(0, th-edge[i+1]);
+		int xs[3] = {top, top, MAX(0,tw-edge[i+1])};
+		int ys[3] = {top, edge[i+1], edge[i+1]};
+		int ws[3] = {w, d, d};
+		int hs[3] = {d, h, h};
+		for (j = 0; j < 3; j++) {
+			struct wlr_scene_rect *r = c->title_tab_border[i][j];
+			wlr_scene_rect_set_color(r, colors[i]);
+			wlr_scene_node_set_position(&r->node, xs[j], ys[j]);
+			wlr_scene_rect_set_size(r, MAX(0,ws[j]), MAX(0,hs[j]));
+			wlr_scene_node_set_enabled(&r->node, ws[j] > 0 && hs[j] > 0);
+			wlr_scene_node_raise_to_top(&r->node);
+		}
+	}
+}
+
 /* Position and size the titlebar for zoom scale s.  bw_pos is the scaled
  * border width, the same value the client surface is offset by. */
 static void
@@ -6961,6 +7115,11 @@ titlebar_layout(Client *c, double s, int bw_pos)
 
 	th_s = (int)llround((double)c->th * s);
 	w_s = (int)llround((double)c->geom.width * s) - 2 * bw_pos;
+	if (titlebar_is_tab(c)) {
+		titlebar_layout_tab(c, s, bw_pos, th_s, MAX(1,w_s+2*bw_pos));
+		return;
+	}
+	titlebar_hide_tab(c);
 	if (!c->th || th_s < 1 || w_s < 1) {
 		wlr_scene_node_set_enabled(&c->title_bg->node, 0);
 		wlr_scene_node_set_enabled(&c->title_text->node, 0);
@@ -7016,6 +7175,7 @@ titlebar_tick(void *data)
 {
 	Client *c;
 	char age[sizeof(c->age_str)], fg[sizeof(c->fg_name)];
+	char label[sizeof(c->title_label)];
 
 	(void)data;
 	wl_list_for_each(c, &clients, link) {
@@ -7025,11 +7185,16 @@ titlebar_tick(void *data)
 				|| !client_surface(c)->mapped)
 			continue;
 		titlebar_age(c, age, sizeof(age));
-		changed = strcmp(age, c->age_str) != 0;
+		changed = !titlebar_is_tab(c) && strcmp(age, c->age_str) != 0;
 		client_fg_name(c->pid, fg, sizeof(fg));
 		if (strcmp(fg, c->fg_name)) {
 			snprintf(c->fg_name, sizeof(c->fg_name), "%s", fg);
 			changed = 1;
+		}
+		if (titlebar_is_tab(c)) {
+			titlebar_label(c, label, sizeof(label));
+			if (strcmp(label, c->title_label))
+				changed = 1;
 		}
 		if (changed)
 			zoom_update_scene_client(c);
@@ -7119,7 +7284,7 @@ zoom_update_scene_client(Client *c)
 {
 	Monitor *m = c->mon;
 	double s;
-	int gw, gh, w, h, ib, mb, ob, ib_s, mb_s, ob_s, bw_pos, th_s;
+	int gw, gh, w, h, ib, mb, ob, ib_s, mb_s, ob_s, bw_pos, th_s, body_y;
 
 	if (!m || !client_surface(c)->mapped)
 		return;
@@ -7171,6 +7336,12 @@ zoom_update_scene_client(Client *c)
 	ib_s   = (int)llround((double)ib * s);
 	mb_s   = (int)llround((double)mb * s);
 	ob_s   = (int)llround((double)ob * s);
+	body_y = titlebar_is_tab(c) ? th_s : 0;
+	if (titlebar_is_tab(c)) {
+		/* Match the cumulative rings of the tab at fractional scales. */
+		mb_s = (int)llround((ob+mb)*s)-ob_s;
+		ib_s = bw_pos-ob_s-mb_s;
+	}
 
 	{
 		int mo_s = ob_s + mb_s; /* inset of the inner ring from the window edge */
@@ -7181,32 +7352,32 @@ zoom_update_scene_client(Client *c)
 		wlr_scene_node_set_position(&c->scene_surface->node, bw_pos, bw_pos + th_s);
 
 		wlr_scene_rect_set_size(c->inner_border[0], MAX(0, gw - 2*mo_s), ib_s);
-		wlr_scene_node_set_position(&c->inner_border[0]->node, mo_s, mo_s);
+		wlr_scene_node_set_position(&c->inner_border[0]->node, mo_s, body_y + mo_s);
 		wlr_scene_rect_set_size(c->inner_border[1], MAX(1, gw - 2*mo_s), ib_s);
 		wlr_scene_node_set_position(&c->inner_border[1]->node, mo_s, MAX(0, gh - mo_s - ib_s));
-		wlr_scene_rect_set_size(c->inner_border[2], ib_s, MAX(0, gh - 2*mo_s));
-		wlr_scene_node_set_position(&c->inner_border[2]->node, mo_s, mo_s);
-		wlr_scene_rect_set_size(c->inner_border[3], ib_s, MAX(1, gh - 2*mo_s));
-		wlr_scene_node_set_position(&c->inner_border[3]->node, MAX(0, gw - mo_s - ib_s), mo_s);
+		wlr_scene_rect_set_size(c->inner_border[2], ib_s, MAX(0, gh - body_y - 2*mo_s));
+		wlr_scene_node_set_position(&c->inner_border[2]->node, mo_s, body_y + mo_s);
+		wlr_scene_rect_set_size(c->inner_border[3], ib_s, MAX(1, gh - body_y - 2*mo_s));
+		wlr_scene_node_set_position(&c->inner_border[3]->node, MAX(0, gw - mo_s - ib_s), body_y + mo_s);
 
 		wlr_scene_rect_set_size(c->middle_border[0], MAX(0, gw - 2*ob_s), mb_s);
-		wlr_scene_node_set_position(&c->middle_border[0]->node, ob_s, ob_s);
+		wlr_scene_node_set_position(&c->middle_border[0]->node, ob_s, body_y + ob_s);
 		wlr_scene_rect_set_size(c->middle_border[1], MAX(1, gw - 2*ob_s), mb_s);
 		wlr_scene_node_set_position(&c->middle_border[1]->node, ob_s, MAX(0, gh - ob_s - mb_s));
-		wlr_scene_rect_set_size(c->middle_border[2], mb_s, MAX(0, gh - 2*ob_s));
-		wlr_scene_node_set_position(&c->middle_border[2]->node, ob_s, ob_s);
-		wlr_scene_rect_set_size(c->middle_border[3], mb_s, MAX(1, gh - 2*ob_s));
-		wlr_scene_node_set_position(&c->middle_border[3]->node, MAX(0, gw - ob_s - mb_s), ob_s);
+		wlr_scene_rect_set_size(c->middle_border[2], mb_s, MAX(0, gh - body_y - 2*ob_s));
+		wlr_scene_node_set_position(&c->middle_border[2]->node, ob_s, body_y + ob_s);
+		wlr_scene_rect_set_size(c->middle_border[3], mb_s, MAX(1, gh - body_y - 2*ob_s));
+		wlr_scene_node_set_position(&c->middle_border[3]->node, MAX(0, gw - ob_s - mb_s), body_y + ob_s);
 	}
 
 	wlr_scene_rect_set_size(c->outer_border[0], gw, ob_s);
-	wlr_scene_node_set_position(&c->outer_border[0]->node, 0, 0);
+	wlr_scene_node_set_position(&c->outer_border[0]->node, 0, body_y);
 	wlr_scene_rect_set_size(c->outer_border[1], gw, ob_s);
 	wlr_scene_node_set_position(&c->outer_border[1]->node, 0, MAX(0, gh - ob_s));
-	wlr_scene_rect_set_size(c->outer_border[2], ob_s, MAX(0, gh - 2*ob_s));
-	wlr_scene_node_set_position(&c->outer_border[2]->node, 0, ob_s);
-	wlr_scene_rect_set_size(c->outer_border[3], ob_s, MAX(1, gh - 2*ob_s));
-	wlr_scene_node_set_position(&c->outer_border[3]->node, MAX(0, gw - ob_s), ob_s);
+	wlr_scene_rect_set_size(c->outer_border[2], ob_s, MAX(0, gh - body_y - 2*ob_s));
+	wlr_scene_node_set_position(&c->outer_border[2]->node, 0, body_y + ob_s);
+	wlr_scene_rect_set_size(c->outer_border[3], ob_s, MAX(1, gh - body_y - 2*ob_s));
+	wlr_scene_node_set_position(&c->outer_border[3]->node, MAX(0, gw - ob_s), body_y + ob_s);
 
 	titlebar_layout(c, s, bw_pos);
 

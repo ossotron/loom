@@ -270,7 +270,10 @@ text_font_render(TextFont *tf, const char *utf8, int max_w, int height,
 		}
 		keep = 0;
 		for (i = 0; i < n; i++) {
-			if (cells[i].x + ell_w > max_w)
+			long advance = cells[i].g ? cells[i].g->advance.x : 0;
+			/* Reserve the entire final glyph and the ellipsis. Merely
+			 * reserving its starting x can crop the ellipsis away. */
+			if (cells[i].x + advance + ell_w > max_w)
 				break;
 			keep = i + 1;
 		}
